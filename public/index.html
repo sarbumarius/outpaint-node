@@ -63,7 +63,34 @@
   }
   textarea:focus { outline: none; border-color: var(--accent); }
 
-  .pad-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; flex: 0 0 auto; }
+  .crop-wrap {
+    position: relative; flex: 1 1 auto; min-height: 180px;
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
+    overflow: hidden; user-select: none; touch-action: none;
+  }
+  .crop-wrap .crop-hint {
+    position: absolute; top: 6px; left: 8px; font-size: 11px; color: var(--muted);
+    background: rgba(15,17,21,.7); padding: 2px 8px; border-radius: 6px; pointer-events: none; z-index: 5;
+  }
+  .crop-img { position: absolute; display: block; }
+  .crop-region {
+    position: absolute; border: 1px dashed rgba(79,140,255,.65);
+    background: repeating-linear-gradient(45deg, rgba(79,140,255,.10) 0 10px, rgba(79,140,255,.04) 10px 20px);
+    pointer-events: none;
+  }
+  .crop-handle {
+    position: absolute; z-index: 4; display: flex; align-items: center; justify-content: center;
+  }
+  .crop-handle .grip {
+    background: var(--accent); border-radius: 3px; box-shadow: 0 0 6px rgba(79,140,255,.6);
+  }
+  .crop-handle.h { top: 0; bottom: 0; width: 14px; cursor: ew-resize; }
+  .crop-handle.h .grip { width: 4px; height: 34px; }
+  .crop-handle.v { left: 0; right: 0; height: 14px; cursor: ns-resize; }
+  .crop-handle.v .grip { height: 4px; width: 34px; }
+  .crop-handle:hover .grip, .crop-handle.active .grip { background: #7fb0ff; }
+
+  .pad-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; flex: 0 0 auto; }
   @media (max-width: 640px) { .pad-row { grid-template-columns: repeat(2, 1fr); } }
   .pad-cell { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
   .pad-cell label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; white-space: nowrap; }
@@ -146,11 +173,21 @@
   <div class="col">
     <h2>2 &middot; Setări <span class="dot" id="healthDot" title="stare ComfyUI"></span></h2>
 
+    <div class="crop-wrap" id="cropWrap">
+      <div class="crop-hint">Trage marginile pentru a seta extinderea (px)</div>
+      <img class="crop-img" id="cropImg" style="display:none;" alt="crop" draggable="false">
+      <div class="crop-region" id="cropRegion" style="display:none;"></div>
+      <div class="crop-handle h" id="hLeft" style="display:none;"><div class="grip"></div></div>
+      <div class="crop-handle h" id="hRight" style="display:none;"><div class="grip"></div></div>
+      <div class="crop-handle v" id="hTop" style="display:none;"><div class="grip"></div></div>
+      <div class="crop-handle v" id="hBottom" style="display:none;"><div class="grip"></div></div>
+    </div>
+
     <div class="pad-row">
       <div class="pad-cell">
-        <label>Stânga <span class="val" id="leftVal">400</span></label>
-        <input type="range" id="left" min="0" max="2048" step="8" value="400">
-        <input type="number" id="leftNum" min="0" max="4096" value="400">
+        <label>Stânga <span class="val" id="leftVal">0</span></label>
+        <input type="range" id="left" min="0" max="2048" step="8" value="0">
+        <input type="number" id="leftNum" min="0" max="4096" value="0">
       </div>
       <div class="pad-cell">
         <label>Sus <span class="val" id="topVal">0</span></label>
@@ -158,19 +195,14 @@
         <input type="number" id="topNum" min="0" max="4096" value="0">
       </div>
       <div class="pad-cell">
-        <label>Dreapta <span class="val" id="rightVal">400</span></label>
-        <input type="range" id="right" min="0" max="2048" step="8" value="400">
-        <input type="number" id="rightNum" min="0" max="4096" value="400">
+        <label>Dreapta <span class="val" id="rightVal">0</span></label>
+        <input type="range" id="right" min="0" max="2048" step="8" value="0">
+        <input type="number" id="rightNum" min="0" max="4096" value="0">
       </div>
       <div class="pad-cell">
         <label>Jos <span class="val" id="bottomVal">0</span></label>
         <input type="range" id="bottom" min="0" max="2048" step="8" value="0">
         <input type="number" id="bottomNum" min="0" max="4096" value="0">
-      </div>
-      <div class="pad-cell">
-        <label>Feather <span class="val" id="featheringVal">24</span></label>
-        <input type="range" id="feathering" min="0" max="128" step="4" value="24">
-        <input type="number" id="featheringNum" min="0" max="256" value="24">
       </div>
     </div>
 
@@ -179,6 +211,7 @@
       <div class="row">
         <div class="field"><label>Pași</label><input type="number" id="steps" value="20" min="1" max="100"></div>
         <div class="field"><label>Guidance</label><input type="number" id="guidance" value="30" min="1" max="100"></div>
+        <div class="field"><label>Feather</label><input type="number" id="featheringNum" value="24" min="0" max="256"></div>
       </div>
     </fieldset>
 
@@ -194,6 +227,8 @@
       <img id="resultImg" style="display:none;" alt="rezultat" draggable="false">
       <span class="zoom-badge" id="zoomBadge">100%</span>
     </div>
+    <textarea id="editPrompt" placeholder="Prompt pentru următoarea imagine (Ideogram 4.6 edit) — ex: face clar, elimin mașina, schimb fundalul..." style="min-height:48px;"></textarea>
+    <button class="primary" id="editGo" disabled style="padding:10px;font-size:14px;">Generează următoarea imagine</button>
     <div class="result-actions" id="resultActions" style="display:none;">
       <a id="downloadLink" download="outpaint_final.png" href="#">Descarcă</a>
       <button type="button" id="newGen">Generare nouă</button>
@@ -243,8 +278,9 @@ async function handleFile(file) {
     preview.src = URL.createObjectURL(prepared.file);
     preview.style.display = 'block';
     $('dropHint').style.display = 'none';
+    setupCrop(prepared.file);
     await uploadImage(prepared.file, prepared.from);
-    if (uploadedName) runPipeline();
+    if (uploadedName) await runStage1();
   } catch (e) {
     setMsg('Eroare la procesarea imaginii: ' + e.message, 'err');
   }
@@ -267,14 +303,104 @@ async function uploadImage(file, from) {
   }
 }
 
-['left','right','top','bottom','feathering'].forEach(k => {
-  const range = $(k), num = $(k + 'Num'), val = $(k + 'Val');
-  range.addEventListener('input', () => { num.value = range.value; val.textContent = range.value; });
+let cropState = null;
+
+function setupCrop(file) {
+  const img = $('cropImg');
+  img.onload = () => {
+    cropState = { w: img.naturalWidth, h: img.naturalHeight };
+    img.style.display = 'block';
+    ['hLeft','hRight','hTop','hBottom','cropRegion'].forEach(id => $(id).style.display = 'block');
+    renderCrop();
+  };
+  img.src = URL.createObjectURL(file);
+}
+
+function padVals() {
+  return {
+    left: +$('leftNum').value || 0, top: +$('topNum').value || 0,
+    right: +$('rightNum').value || 0, bottom: +$('bottomNum').value || 0,
+  };
+}
+
+function renderCrop() {
+  if (!cropState) return;
+  const wrap = $('cropWrap'), img = $('cropImg');
+  const ww = wrap.clientWidth, wh = wrap.clientHeight;
+  const p = padVals();
+  const pad = 16;
+  const totalW = cropState.w + p.left + p.right;
+  const totalH = cropState.h + p.top + p.bottom;
+  const scale = Math.min((ww - pad * 2) / totalW, (wh - pad * 2) / totalH);
+  const dw = cropState.w * scale, dh = cropState.h * scale;
+  const ix = (ww - totalW * scale) / 2 + p.left * scale;
+  const iy = (wh - totalH * scale) / 2 + p.top * scale;
+  img.style.left = ix + 'px'; img.style.top = iy + 'px';
+  img.style.width = dw + 'px'; img.style.height = dh + 'px';
+
+  const region = $('cropRegion');
+  region.style.left = (ix - p.left * scale) + 'px';
+  region.style.top = (iy - p.top * scale) + 'px';
+  region.style.width = (totalW * scale) + 'px';
+  region.style.height = (totalH * scale) + 'px';
+
+  const hL = $('hLeft'), hR = $('hRight'), hT = $('hTop'), hB = $('hBottom');
+  hL.style.left = (ix - p.left * scale - 7) + 'px'; hL.style.top = iy + 'px'; hL.style.height = dh + 'px';
+  hR.style.left = (ix + dw + p.right * scale - 7) + 'px'; hR.style.top = iy + 'px'; hR.style.height = dh + 'px';
+  hT.style.top = (iy - p.top * scale - 7) + 'px'; hT.style.left = ix + 'px'; hT.style.width = dw + 'px';
+  hB.style.top = (iy + dh + p.bottom * scale - 7) + 'px'; hB.style.left = ix + 'px'; hB.style.width = dw + 'px';
+}
+
+function setPad(key, value) {
+  const v = Math.max(0, Math.min(4096, Math.round(value)));
+  $(key + 'Num').value = v;
+  $(key).value = Math.min(2048, v);
+  $(key + 'Val').textContent = v;
+  renderCrop();
+}
+
+['left','right','top','bottom'].forEach(key => {
+  const range = $(key), num = $(key + 'Num'), val = $(key + 'Val');
+  range.addEventListener('input', () => { num.value = range.value; val.textContent = range.value; renderCrop(); });
   num.addEventListener('input', () => {
     const v = Math.max(0, Math.min(4096, +num.value || 0));
-    range.value = Math.min(2048, v); val.textContent = v;
+    range.value = Math.min(2048, v); val.textContent = v; renderCrop();
   });
 });
+
+(function initCropDrag() {
+  const wrap = $('cropWrap');
+  let drag = null;
+  const handles = { hLeft: 'left', hRight: 'right', hTop: 'top', hBottom: 'bottom' };
+  Object.entries(handles).forEach(([id, key]) => {
+    const el = $(id);
+    el.addEventListener('pointerdown', (e) => {
+      if (!cropState) return;
+      e.preventDefault(); e.stopPropagation();
+      el.setPointerCapture(e.pointerId);
+      el.classList.add('active');
+      drag = { key, startX: e.clientX, startY: e.clientY, startVal: padVals()[key] };
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!drag || drag.key !== key) return;
+      const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+      const ww = wrap.clientWidth, wh = wrap.clientHeight;
+      const p = padVals();
+      const totalW = cropState.w + p.left + p.right;
+      const totalH = cropState.h + p.top + p.bottom;
+      const scale = Math.min((ww - 32) / totalW, (wh - 32) / totalH);
+      const delta = (key === 'left' || key === 'right') ? dx / scale : dy / scale;
+      setPad(key, drag.startVal + delta);
+    });
+    const end = (e) => {
+      if (drag && drag.key === key) { el.classList.remove('active'); drag = null; }
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+  });
+})();
+
+window.addEventListener('resize', renderCrop);
 
 function setMsg(text, cls) {
   const m = $('msg'); m.textContent = text; m.className = 'msg ' + (cls || '');
@@ -325,11 +451,24 @@ async function runOutpaint() {
   return j.images.extended;
 }
 
-async function runPipeline() {
-  if (!uploadedName) { setMsg('Încarcă întâi o imagine.', 'err'); return; }
+async function runStage1() {
   $('generate').disabled = true;
   try {
     await runRmbg(uploadedName);
+    setMsg('Flux 1 terminat — setează extinderea și apasă Generează.', 'ok');
+  } catch (e) {
+    setMsg(e.message, 'err');
+  } finally {
+    $('progress').classList.remove('show');
+    $('generate').disabled = false;
+  }
+}
+
+async function runStage2() {
+  if (!uploadedName) { setMsg('Încarcă întâi o imagine.', 'err'); return; }
+  $('generate').disabled = true;
+  try {
+    if (!rmbgImages) await runRmbg(uploadedName);
     const extended = await runOutpaint();
     setMsg('Se compune subiectul peste rezultat...', '');
     await composeAndShow(extended, rmbgImages.foreground, +$('leftNum').value, +$('topNum').value);
@@ -342,7 +481,9 @@ async function runPipeline() {
   }
 }
 
-$('generate').addEventListener('click', runPipeline);
+$('generate').addEventListener('click', runStage2);
+
+let lastResultBlob = null;
 
 async function composeAndShow(extended, foreground, left, top) {
   const [bgImg, fgImg] = await Promise.all([loadImage(imgUrl(extended)), loadImage(imgUrl(foreground))]);
@@ -352,6 +493,11 @@ async function composeAndShow(extended, foreground, left, top) {
   ctx.drawImage(bgImg, 0, 0);
   ctx.drawImage(fgImg, left, top, fgImg.naturalWidth, fgImg.naturalHeight);
   const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+  showResult(blob);
+}
+
+function showResult(blob) {
+  lastResultBlob = blob;
   const url = URL.createObjectURL(blob);
   resetZoom();
   $('resultImg').src = url;
@@ -359,7 +505,38 @@ async function composeAndShow(extended, foreground, left, top) {
   $('downloadLink').href = url;
   $('emptyState').style.display = 'none';
   $('resultActions').style.display = 'flex';
+  $('editGo').disabled = false;
 }
+
+async function runEdit() {
+  if (!lastResultBlob) { setMsg('Nu există imagine de editat.', 'err'); return; }
+  $('editGo').disabled = true;
+  $('progress').classList.add('show');
+  setMsg('Ideogram 4.6: se generează următoarea imagine...', '');
+  try {
+    const form = new FormData();
+    form.append('image', lastResultBlob, 'edit_input.png');
+    const up = await fetch('/api/upload', { method: 'POST', body: form });
+    const uj = await up.json();
+    if (!up.ok) throw new Error(uj.error || 'Upload eșuat');
+    const name = uj.subfolder ? uj.subfolder + '/' + uj.name : uj.name;
+
+    const r = await fetch('/api/edit', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image: name, prompt: $('editPrompt').value }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Ideogram edit eșuat');
+    showResult(await (await fetch(imgUrl(j.images.edited))).blob());
+    setMsg('Gata! Imaginea următoare a fost generată.', 'ok');
+  } catch (e) {
+    setMsg(e.message, 'err');
+  } finally {
+    $('progress').classList.remove('show');
+    $('editGo').disabled = false;
+  }
+}
+$('editGo').addEventListener('click', runEdit);
 
 function loadImage(src) {
   return new Promise((res, rej) => {
@@ -374,6 +551,8 @@ $('newGen').addEventListener('click', () => {
   $('resultImg').style.display = 'none';
   $('emptyState').style.display = 'block';
   $('resultActions').style.display = 'none';
+  lastResultBlob = null;
+  $('editGo').disabled = true;
 });
 
 const viewer = $('viewer'), resultImg = $('resultImg'), zoomBadge = $('zoomBadge');

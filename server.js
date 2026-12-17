@@ -212,6 +212,29 @@ app.post('/api/generate', async (req, res) => {
   }
 });
 
+app.post('/api/edit', async (req, res) => {
+  try {
+    const { image, prompt = '' } = req.body || {};
+    if (!image) return res.status(400).json({ error: 'Lipseste imaginea.' });
+
+    const tag = 'idedit_' + Date.now();
+    const wf = loadWorkflow('image_ideogram_4_6_image_edit.json');
+    wf['55'].inputs.image = image;
+    if (String(prompt).trim()) wf['5'].inputs.value = String(prompt);
+    wf['11'].inputs.noise_seed = Math.floor(Math.random() * 2 ** 48);
+    wf['18'].inputs.filename_prefix = tag + '/edit';
+    const id = await queuePrompt(wf);
+    const done = await waitForDone(id);
+
+    const edited = await findOutput(done, tag + '/edit');
+    if (!edited) throw new Error('Ideogram edit: nu s-a gasit outputul.');
+
+    res.json({ images: { edited } });
+  } catch (e) {
+    res.status(500).json({ error: e.message, details: e.details });
+  }
+});
+
 app.get('/api/image', async (req, res) => {
   try {
     const { filename, subfolder = '', type = 'output' } = req.query;
