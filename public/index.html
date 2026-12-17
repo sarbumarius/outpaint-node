@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Flux Outpaint</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #181b22; --panel2: #1f232c; --border: #2a2f3a;
+    --text: #e8eaed; --muted: #9aa3b2; --accent: #4f8cff; --accent2: #3b6fd4;
+    --ok: #34d399; --err: #f87171;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; font-family: "Segoe UI", system-ui, sans-serif;
+    background: var(--bg); color: var(--text); overflow: hidden;
+  }
+  .layout { height: 100%; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; padding: 14px; }
+  @media (max-width: 1100px) { body { overflow: auto; } .layout { grid-template-columns: 1fr; height: auto; } }
+  .col {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px; display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 10px;
+  }
+  .col h2 {
+    font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase;
+    letter-spacing: .08em; display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .dot.ok { background: var(--ok); } .dot.err { background: var(--err); }
+
+  .drop {
+    border: 2px dashed var(--border); border-radius: 10px; min-height: 150px; max-height: 34vh;
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+    overflow: hidden; transition: border-color .15s; text-align: center; padding: 6px; flex: 0 0 auto;
+  }
+  .drop:hover, .drop.drag { border-color: var(--accent); }
+  .drop img { max-width: 100%; max-height: 32vh; object-fit: contain; border-radius: 6px; }
+  .drop .hint { color: var(--muted); font-size: 13px; line-height: 1.5; }
+  .drop .hint b { color: var(--text); }
+
+  .rmbg-thumbs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1 1 auto; min-height: 0; }
+  .thumb {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 6px; min-height: 0; overflow: hidden; position: relative;
+  }
+  .thumb span { font-size: 11px; color: var(--muted); margin-top: 4px; flex: 0 0 auto; }
+  .thumb img { max-width: 100%; max-height: 100%; object-fit: contain; min-height: 0; }
+  .thumb.checker {
+    background-image:
+      linear-gradient(45deg, #222 25%, transparent 25%), linear-gradient(-45deg, #222 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #222 75%), linear-gradient(-45deg, transparent 75%, #222 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    background-color: #1a1a1a;
+  }
+  .thumb .empty-t { color: var(--muted); font-size: 12px; }
+
+  textarea {
+    width: 100%; background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 8px; padding: 10px; font-size: 14px; font-family: inherit; resize: vertical; min-height: 60px; flex: 0 0 auto;
+  }
+  textarea:focus { outline: none; border-color: var(--accent); }
+
+  .pad-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; flex: 0 0 auto; }
+  @media (max-width: 640px) { .pad-row { grid-template-columns: repeat(2, 1fr); } }
+  .pad-cell { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+  .pad-cell label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; white-space: nowrap; }
+  .pad-cell .val { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .pad-cell input[type="range"] { width: 100%; accent-color: var(--accent); margin-top: 4px; }
+  .pad-cell input[type="number"] {
+    width: 100%; margin-top: 4px; background: var(--bg); border: 1px solid var(--border);
+    color: var(--text); border-radius: 6px; padding: 4px 6px; font-size: 13px;
+  }
+  .pad-cell input[type="number"]:focus { outline: none; border-color: var(--accent); }
+
+  fieldset { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px 12px; margin: 0; flex: 0 0 auto; }
+  legend { font-size: 12px; color: var(--muted); padding: 0 6px; }
+  .row { display: flex; gap: 10px; }
+  .field { flex: 1 1 0; min-width: 0; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .field input {
+    width: 100%; background: var(--panel2); border: 1px solid var(--border);
+    color: var(--text); border-radius: 8px; padding: 8px 10px; font-size: 14px;
+  }
+  .field input:focus { outline: none; border-color: var(--accent); }
+
+  button.primary {
+    width: 100%; background: var(--accent); color: #fff; border: none; border-radius: 10px;
+    padding: 12px; font-size: 15px; font-weight: 600; cursor: pointer; transition: background .15s; flex: 0 0 auto;
+  }
+  button.primary:hover:not(:disabled) { background: var(--accent2); }
+  button.primary:disabled { opacity: .5; cursor: not-allowed; }
+
+  .msg { font-size: 13px; min-height: 18px; flex: 0 0 auto; }
+  .msg.ok { color: var(--ok); } .msg.err { color: var(--err); }
+  .progress { display: none; flex: 0 0 auto; }
+  .progress.show { display: block; }
+  .bar { height: 6px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
+  .bar .fill { height: 100%; width: 30%; background: var(--accent); border-radius: 4px; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+
+  .viewer {
+    flex: 1 1 auto; min-height: 0; border-radius: 10px; border: 1px solid var(--border);
+    background: #0a0c10; overflow: hidden; position: relative;
+    display: flex; align-items: center; justify-content: center; cursor: grab;
+  }
+  .viewer.panning { cursor: grabbing; }
+  .viewer img {
+    max-width: 100%; max-height: 100%; object-fit: contain; user-select: none;
+    transform-origin: center center; will-change: transform;
+  }
+  .viewer .empty { color: var(--muted); font-size: 14px; text-align: center; padding: 40px 0; position: absolute; }
+  .zoom-badge {
+    position: absolute; bottom: 8px; right: 10px; background: rgba(15,17,21,.8);
+    border: 1px solid var(--border); color: var(--muted); font-size: 11px;
+    padding: 3px 8px; border-radius: 6px; pointer-events: none; opacity: 0; transition: opacity .2s;
+  }
+  .zoom-badge.show { opacity: 1; }
+  .result-actions { display: flex; gap: 10px; justify-content: center; flex: 0 0 auto; }
+  .result-actions a, .result-actions button {
+    background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    padding: 8px 14px; border-radius: 8px; font-size: 13px; cursor: pointer; text-decoration: none;
+  }
+  .result-actions a:hover, .result-actions button:hover { border-color: var(--accent); }
+</style>
+</head>
+<body>
+
+<div class="layout">
+  <div class="col">
+    <h2>1 &middot; Sursă &amp; Flux 1 (RMBG)</h2>
+    <textarea id="prompt" placeholder="Prompt...">extend image</textarea>
+    <div class="drop" id="drop">
+      <div class="hint" id="dropHint"><b>Click</b> sau trage o imagine aici<br>PNG / JPG / WEBP</div>
+      <img id="preview" style="display:none;" alt="preview">
+    </div>
+    <input type="file" id="fileInput" accept="image/*" style="display:none;">
+    <div class="rmbg-thumbs">
+      <div class="thumb checker" id="thumbFg"><span class="empty-t">Subiect (decupaj)</span><img id="imgFg" style="display:none;" alt="foreground"></div>
+      <div class="thumb" id="thumbBg"><span class="empty-t">Fundal (fără subiect)</span><img id="imgBg" style="display:none;" alt="background"></div>
+    </div>
+  </div>
+
+  <div class="col">
+    <h2>2 &middot; Setări <span class="dot" id="healthDot" title="stare ComfyUI"></span></h2>
+
+    <div class="pad-row">
+      <div class="pad-cell">
+        <label>Stânga <span class="val" id="leftVal">400</span></label>
+        <input type="range" id="left" min="0" max="2048" step="8" value="400">
+        <input type="number" id="leftNum" min="0" max="4096" value="400">
+      </div>
+      <div class="pad-cell">
+        <label>Sus <span class="val" id="topVal">0</span></label>
+        <input type="range" id="top" min="0" max="2048" step="8" value="0">
+        <input type="number" id="topNum" min="0" max="4096" value="0">
+      </div>
+      <div class="pad-cell">
+        <label>Dreapta <span class="val" id="rightVal">400</span></label>
+        <input type="range" id="right" min="0" max="2048" step="8" value="400">
+        <input type="number" id="rightNum" min="0" max="4096" value="400">
+      </div>
+      <div class="pad-cell">
+        <label>Jos <span class="val" id="bottomVal">0</span></label>
+        <input type="range" id="bottom" min="0" max="2048" step="8" value="0">
+        <input type="number" id="bottomNum" min="0" max="4096" value="0">
+      </div>
+      <div class="pad-cell">
+        <label>Feather <span class="val" id="featheringVal">24</span></label>
+        <input type="range" id="feathering" min="0" max="128" step="4" value="24">
+        <input type="number" id="featheringNum" min="0" max="256" value="24">
+      </div>
+    </div>
+
+    <fieldset>
+      <legend>Model</legend>
+      <div class="row">
+        <div class="field"><label>Pași</label><input type="number" id="steps" value="20" min="1" max="100"></div>
+        <div class="field"><label>Guidance</label><input type="number" id="guidance" value="30" min="1" max="100"></div>
+      </div>
+    </fieldset>
+
+    <button class="primary" id="generate" disabled>Generează</button>
+    <div class="progress" id="progress"><div class="bar"><div class="fill"></div></div></div>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div class="col">
+    <h2>3 &middot; Rezultat <span style="font-size:10px;letter-spacing:0;text-transform:none;">scroll = zoom &middot; drag = mișcare &middot; dublu-click = reset</span></h2>
+    <div class="viewer" id="viewer">
+      <div class="empty" id="emptyState">Imaginea finală (subiect pe fundal extins) va apărea aici.</div>
+      <img id="resultImg" style="display:none;" alt="rezultat" draggable="false">
+      <span class="zoom-badge" id="zoomBadge">100%</span>
+    </div>
+    <div class="result-actions" id="resultActions" style="display:none;">
+      <a id="downloadLink" download="outpaint_final.png" href="#">Descarcă</a>
+      <button type="button" id="newGen">Generare nouă</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let uploadedName = null;
+
+fetch('/api/health').then(r => r.json()).then(j => {
+  $('healthDot').classList.add(j.comfy === 'ok' ? 'ok' : 'err');
+  $('healthDot').title = j.comfy === 'ok' ? 'ComfyUI conectat' : 'ComfyUI offline';
+}).catch(() => { $('healthDot').classList.add('err'); $('healthDot').title = 'Server offline'; });
+
+const drop = $('drop'), fileInput = $('fileInput'), preview = $('preview');
+drop.addEventListener('click', () => fileInput.click());
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('drag'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+drop.addEventListener('drop', e => {
+  e.preventDefault(); drop.classList.remove('drag');
+  if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+});
+fileInput.addEventListener('change', () => { if (fileInput.files.length) handleFile(fileInput.files[0]); });
+
+const MAX_SIDE = 2000;
+async function prepareImage(file) {
+  const bmp = await createImageBitmap(file);
+  const longest = Math.max(bmp.width, bmp.height);
+  if (longest <= MAX_SIDE) return { file, from: null };
+  const scale = MAX_SIDE / longest;
+  const w = Math.round(bmp.width * scale), h = Math.round(bmp.height * scale);
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  canvas.getContext('2d').drawImage(bmp, 0, 0, w, h);
+  const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+  const name = (file.name || 'image').replace(/\.[^.]+$/, '') + '_max2000.png';
+  return { file: new File([blob], name, { type: 'image/png' }), from: { w: bmp.width, h: bmp.height } };
+}
+
+async function handleFile(file) {
+  if (!file.type.startsWith('image/')) { setMsg('Fișierul trebuie să fie o imagine.', 'err'); return; }
+  setMsg('Se procesează imaginea...', '');
+  try {
+    const prepared = await prepareImage(file);
+    preview.src = URL.createObjectURL(prepared.file);
+    preview.style.display = 'block';
+    $('dropHint').style.display = 'none';
+    await uploadImage(prepared.file, prepared.from);
+    if (uploadedName) runPipeline();
+  } catch (e) {
+    setMsg('Eroare la procesarea imaginii: ' + e.message, 'err');
+  }
+}
+
+async function uploadImage(file, from) {
+  $('generate').disabled = true;
+  try {
+    const form = new FormData();
+    form.append('image', file);
+    const r = await fetch('/api/upload', { method: 'POST', body: form });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Upload eșuat');
+    uploadedName = j.subfolder ? j.subfolder + '/' + j.name : j.name;
+    setMsg(from ? `Imagine redimensionată la ${MAX_SIDE}px latura maximă` : 'Imagine încărcată: ' + j.name, 'ok');
+    $('generate').disabled = false;
+  } catch (e) {
+    setMsg(e.message, 'err');
+    uploadedName = null;
+  }
+}
+
+['left','right','top','bottom','feathering'].forEach(k => {
+  const range = $(k), num = $(k + 'Num'), val = $(k + 'Val');
+  range.addEventListener('input', () => { num.value = range.value; val.textContent = range.value; });
+  num.addEventListener('input', () => {
+    const v = Math.max(0, Math.min(4096, +num.value || 0));
+    range.value = Math.min(2048, v); val.textContent = v;
+  });
+});
+
+function setMsg(text, cls) {
+  const m = $('msg'); m.textContent = text; m.className = 'msg ' + (cls || '');
+}
+
+function imgUrl(img) {
+  return '/api/image?filename=' + encodeURIComponent(img.filename) +
+         '&subfolder=' + encodeURIComponent(img.subfolder) + '&type=' + encodeURIComponent(img.type);
+}
+
+let rmbgImages = null;
+
+async function runRmbg(imageName) {
+  setMsg('Flux 1: se decupează subiectul (RMBG)...', '');
+  $('progress').classList.add('show');
+  const r = await fetch('/api/rmbg', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image: imageName }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'RMBG eșuat');
+  rmbgImages = j.images;
+  $('imgFg').src = imgUrl(j.images.foreground);
+  $('imgFg').style.display = 'block';
+  $('thumbFg').querySelector('.empty-t').style.display = 'none';
+  $('imgBg').src = imgUrl(j.images.background);
+  $('imgBg').style.display = 'block';
+  $('thumbBg').querySelector('.empty-t').style.display = 'none';
+}
+
+async function runOutpaint() {
+  const body = {
+    image: uploadedName,
+    background: rmbgImages ? rmbgImages.background : null,
+    prompt: $('prompt').value,
+    left: +$('leftNum').value, right: +$('rightNum').value,
+    top: +$('topNum').value, bottom: +$('bottomNum').value,
+    feathering: +$('featheringNum').value,
+    steps: +$('steps').value, guidance: +$('guidance').value, seed: null,
+  };
+  setMsg('Flux 2: se extinde fundalul...', '');
+  const r = await fetch('/api/generate', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'Outpaint eșuat');
+  return j.images.extended;
+}
+
+async function runPipeline() {
+  if (!uploadedName) { setMsg('Încarcă întâi o imagine.', 'err'); return; }
+  $('generate').disabled = true;
+  try {
+    await runRmbg(uploadedName);
+    const extended = await runOutpaint();
+    setMsg('Se compune subiectul peste rezultat...', '');
+    await composeAndShow(extended, rmbgImages.foreground, +$('leftNum').value, +$('topNum').value);
+    setMsg('Gata!', 'ok');
+  } catch (e) {
+    setMsg(e.message, 'err');
+  } finally {
+    $('progress').classList.remove('show');
+    $('generate').disabled = false;
+  }
+}
+
+$('generate').addEventListener('click', runPipeline);
+
+async function composeAndShow(extended, foreground, left, top) {
+  const [bgImg, fgImg] = await Promise.all([loadImage(imgUrl(extended)), loadImage(imgUrl(foreground))]);
+  const canvas = document.createElement('canvas');
+  canvas.width = bgImg.naturalWidth; canvas.height = bgImg.naturalHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(bgImg, 0, 0);
+  ctx.drawImage(fgImg, left, top, fgImg.naturalWidth, fgImg.naturalHeight);
+  const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+  const url = URL.createObjectURL(blob);
+  resetZoom();
+  $('resultImg').src = url;
+  $('resultImg').style.display = 'block';
+  $('downloadLink').href = url;
+  $('emptyState').style.display = 'none';
+  $('resultActions').style.display = 'flex';
+}
+
+function loadImage(src) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => res(img);
+    img.onerror = () => rej(new Error('Nu s-a încărcat imaginea: ' + src));
+    img.src = src;
+  });
+}
+
+$('newGen').addEventListener('click', () => {
+  $('resultImg').style.display = 'none';
+  $('emptyState').style.display = 'block';
+  $('resultActions').style.display = 'none';
+});
+
+const viewer = $('viewer'), resultImg = $('resultImg'), zoomBadge = $('zoomBadge');
+let scale = 1, tx = 0, ty = 0, panning = false, px = 0, py = 0, badgeTimer = null;
+
+function applyTransform() {
+  resultImg.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+  zoomBadge.textContent = Math.round(scale * 100) + '%';
+  zoomBadge.classList.add('show');
+  clearTimeout(badgeTimer);
+  badgeTimer = setTimeout(() => zoomBadge.classList.remove('show'), 900);
+}
+function resetZoom() { scale = 1; tx = 0; ty = 0; applyTransform(); }
+
+viewer.addEventListener('wheel', (e) => {
+  if (resultImg.style.display === 'none') return;
+  e.preventDefault();
+  const rect = viewer.getBoundingClientRect();
+  const cx = e.clientX - rect.left - rect.width / 2;
+  const cy = e.clientY - rect.top - rect.height / 2;
+  const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+  const newScale = Math.min(12, Math.max(0.1, scale * factor));
+  const k = newScale / scale;
+  tx = cx - k * (cx - tx); ty = cy - k * (cy - ty);
+  scale = newScale;
+  applyTransform();
+}, { passive: false });
+
+viewer.addEventListener('mousedown', (e) => {
+  if (resultImg.style.display === 'none') return;
+  panning = true; px = e.clientX - tx; py = e.clientY - ty;
+  viewer.classList.add('panning'); e.preventDefault();
+});
+window.addEventListener('mousemove', (e) => {
+  if (!panning) return;
+  tx = e.clientX - px; ty = e.clientY - py;
+  applyTransform();
+});
+window.addEventListener('mouseup', () => { panning = false; viewer.classList.remove('panning'); });
+viewer.addEventListener('dblclick', resetZoom);
+</script>
+</body>
+</html>

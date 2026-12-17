@@ -1,0 +1,246 @@
+const express = require('express');
+const multer = require('multer');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const COMFY = process.env.COMFY_URL || 'http://127.0.0.1:8188';
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
+
+app.use(express.json({ limit: '2mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+const wfCache = {};
+function loadWorkflow(name) {
+  if (!wfCache[name]) {
+    wfCache[name] = JSON.parse(fs.readFileSync(path.join(__dirname, name), 'utf8'));
+  }
+  return JSON.parse(JSON.stringify(wfCache[name]));
+}
+
+function lanAddresses() {
+  const out = [];
+  const ifaces = os.networkInterfaces();
+  for (const name of Object.keys(ifaces)) {
+    for (const iface of ifaces[name] || []) {
+      if (iface.family === 'IPv4' && !iface.internal) out.push(iface.address);
+    }
+  }
+  return out;
+}
+
+async function comfyFetch(pathname, opts = {}) {
+  const r = await fetch(COMFY + pathname, opts);
+  return r;
+}
+
+async function queuePrompt(workflow) {
+  const r = await comfyFetch('/prompt', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt: workflow, client_id: 'outpaint-app' }),
+  });
+  const j = await r.json();
+  if (!r.ok || j.error) {
+    const msg = j.error?.message || JSON.stringify(j).slice(0, 500);
+    const err = new Error(msg);
+    err.details = j.node_errors || j.errors;
+    throw err;
+  }
+  return j.prompt_id;
+}
+
+async function waitForDone(promptId, timeoutMs = 15 * 60 * 1000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const r = await comfyFetch('/history/' + promptId);
+    if (r.ok) {
+      const h = await r.json();
+      const entry = h[promptId];
+      if (entry) {
+        if (entry.status && entry.status.status_str === 'error') {
+          const msgs = (entry.status.messages || [])
+            .filter((m) => m[0] === 'execution_error')
+            .map((m) => m[1] && (m[1].exception_message || m[1].node_type) || 'eroare');
+          throw new Error(msgs.join('; '));
+        }
+        return entry.outputs || {};
+      }
+    }
+    await new Promise((res) => setTimeout(res, 1500));
+  }
+  throw new Error('Timeout: generarea a durat prea mult');
+}
+
+function collectImages(outputs) {
+  const images = [];
+  for (const node of Object.values(outputs || {})) {
+    for (const img of node.images || []) {
+      images.push({ filename: img.filename, subfolder: img.subfolder || '', type: img.type || 'output' });
+    }
+  }
+  return images;
+}
+
+async function findOutput(outputs, prefix) {
+  const slash = prefix.lastIndexOf('/');
+  const sub = slash >= 0 ? prefix.slice(0, slash) : '';
+  const base = slash >= 0 ? prefix.slice(slash + 1) : prefix;
+  for (const [nodeId, node] of Object.entries(outputs || {})) {
+    for (const img of node.images || []) {
+      const imgSub = img.subfolder || '';
+      if (imgSub === sub && (img.filename || '').startsWith(base)) {
+        return { filename: img.filename, subfolder: img.subfolder || '', type: img.type || 'output' };
+      }
+    }
+  }
+  return null;
+}
+
+app.get('/api/health', async (req, res) => {
+  try {
+    const r = await comfyFetch('/system_stats', { signal: AbortSignal.timeout(3000) });
+    const j = await r.json();
+    res.json({ comfy: 'ok', version: j.system && j.system.comfyui_version });
+  } catch (e) {
+    res.status(502).json({ comfy: 'offline', error: e.message });
+  }
+});
+
+app.post('/api/upload', upload.single('image'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'Niciun fisier primit.' });
+    const form = new FormData();
+    form.append('image', new Blob([req.file.buffer]), req.file.originalname || 'image.png');
+    form.append('type', 'input');
+    form.append('overwrite', 'true');
+    const r = await comfyFetch('/upload/image', { method: 'POST', body: form });
+    if (!r.ok) return res.status(502).json({ error: 'ComfyUI upload failed: ' + r.status });
+    const j = await r.json();
+    res.json({ name: j.name, subfolder: j.subfolder || '' });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/api/rmbg', async (req, res) => {
+  try {
+    const { image } = req.body || {};
+    if (!image) return res.status(400).json({ error: 'Lipseste imaginea.' });
+
+    const tag = 'rmbg_' + Date.now();
+    const rmbgWf = loadWorkflow('workflow_rmbg.json');
+    rmbgWf['10'].inputs.image = image;
+    rmbgWf['170'].inputs.filename_prefix = tag + '/bg';
+    rmbgWf['171'].inputs.filename_prefix = tag + '/fg';
+    const rmbgId = await queuePrompt(rmbgWf);
+    const rmbgOut = await waitForDone(rmbgId);
+
+    const bg = await findOutput(rmbgOut, tag + '/bg');
+    const fg = await findOutput(rmbgOut, tag + '/fg');
+    if (!bg || !fg) throw new Error('RMBG: nu s-au gasit outputurile (bg/fg).');
+
+    res.json({ images: { background: bg, foreground: fg } });
+  } catch (e) {
+    res.status(500).json({ error: e.message, details: e.details });
+  }
+});
+
+async function uploadToInput(img) {
+  const url = `${COMFY}/view?filename=${encodeURIComponent(img.filename)}&subfolder=${encodeURIComponent(img.subfolder)}&type=${encodeURIComponent(img.type)}`;
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('Nu am putut citi imaginea: ' + r.status);
+  const buf = Buffer.from(await r.arrayBuffer());
+  const form = new FormData();
+  form.append('image', new Blob([buf], { type: 'image/png' }), 'pipe_bg_' + Date.now() + '.png');
+  form.append('type', 'input');
+  form.append('overwrite', 'true');
+  const up = await comfyFetch('/upload/image', { method: 'POST', body: form });
+  if (!up.ok) throw new Error('Upload fundal esuat: ' + up.status);
+  const j = await up.json();
+  return (j.subfolder ? j.subfolder + '/' : '') + j.name;
+}
+
+app.post('/api/generate', async (req, res) => {
+  try {
+    const {
+      image,
+      background,
+      prompt = 'extend image',
+      left = 0,
+      top = 0,
+      right = 0,
+      bottom = 0,
+      feathering = 24,
+      seed,
+      steps = 20,
+      guidance = 30,
+    } = req.body || {};
+
+    if (!image && !background) return res.status(400).json({ error: 'Lipseste imaginea.' });
+
+    const tag = 'pipe_' + Date.now();
+    let bgInputName = image;
+    if (background) {
+      bgInputName = await uploadToInput(background);
+    }
+
+    const outWf = loadWorkflow('workflow_outpaint.json');
+    outWf['17'].inputs.image = bgInputName;
+    outWf['23'].inputs.text = String(prompt);
+    outWf['44'].inputs.left = Number(left) || 0;
+    outWf['44'].inputs.top = Number(top) || 0;
+    outWf['44'].inputs.right = Number(right) || 0;
+    outWf['44'].inputs.bottom = Number(bottom) || 0;
+    outWf['44'].inputs.feathering = Number(feathering) || 0;
+    outWf['3'].inputs.seed = Number.isFinite(seed) && seed !== '' && seed !== null ? Math.floor(seed) : Math.floor(Math.random() * 2 ** 48);
+    outWf['3'].inputs.steps = Number(steps) || 20;
+    outWf['26'].inputs.guidance = Number(guidance) || 30;
+    outWf['9'].inputs.filename_prefix = tag + '/out';
+    const outId = await queuePrompt(outWf);
+    const outDone = await waitForDone(outId);
+
+    const ext = await findOutput(outDone, tag + '/out');
+    if (!ext) throw new Error('Outpaint: nu s-a gasit outputul.');
+
+    res.json({ stage: 'done', images: { extended: ext } });
+  } catch (e) {
+    res.status(500).json({ error: e.message, details: e.details });
+  }
+});
+
+app.get('/api/image', async (req, res) => {
+  try {
+    const { filename, subfolder = '', type = 'output' } = req.query;
+    if (!filename) return res.status(400).send('lipseste filename');
+    const url = `${COMFY}/view?filename=${encodeURIComponent(filename)}&subfolder=${encodeURIComponent(subfolder)}&type=${encodeURIComponent(type)}`;
+    const r = await fetch(url);
+    if (!r.ok) return res.status(r.status).send('imagine indisponibila');
+    res.setHeader('Content-Type', r.headers.get('content-type') || 'image/png');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(Buffer.from(await r.arrayBuffer()));
+  } catch (e) {
+    res.status(500).send(e.message);
+  }
+});
+
+const server = app.listen(PORT, '0.0.0.0', () => {
+  const ips = lanAddresses();
+  console.log('');
+  console.log('  Flux Outpaint App');
+  console.log(`  Local:    http://localhost:${PORT}`);
+  for (const ip of ips) console.log(`  In retea: http://${ip}:${PORT}`);
+  console.log(`  ComfyUI:  ${COMFY}`);
+  console.log('');
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`Portul ${PORT} e deja folosit.`);
+    process.exit(1);
+  }
+  throw err;
+});
