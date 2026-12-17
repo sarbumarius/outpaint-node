@@ -7,6 +7,9 @@ const path = require('path');
 const app = express();
 const PORT = process.env.PORT || 3000;
 const COMFY = process.env.COMFY_URL || 'http://127.0.0.1:8188';
+const HISTORY_DIR = path.join(__dirname, 'history');
+const HISTORY_INDEX = path.join(HISTORY_DIR, 'index.json');
+fs.mkdirSync(HISTORY_DIR, { recursive: true });
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
 
@@ -196,7 +199,8 @@ app.post('/api/generate', async (req, res) => {
     outWf['44'].inputs.right = Number(right) || 0;
     outWf['44'].inputs.bottom = Number(bottom) || 0;
     outWf['44'].inputs.feathering = Number(feathering) || 0;
-    outWf['3'].inputs.seed = Number.isFinite(seed) && seed !== '' && seed !== null ? Math.floor(seed) : Math.floor(Math.random() * 2 ** 48);
+    const useSeed = Number.isFinite(seed) && seed !== '' && seed !== null ? Math.floor(seed) : Math.floor(Math.random() * 2 ** 48);
+    outWf['3'].inputs.seed = useSeed;
     outWf['3'].inputs.steps = Number(steps) || 20;
     outWf['26'].inputs.guidance = Number(guidance) || 30;
     outWf['9'].inputs.filename_prefix = tag + '/out';
@@ -206,7 +210,7 @@ app.post('/api/generate', async (req, res) => {
     const ext = await findOutput(outDone, tag + '/out');
     if (!ext) throw new Error('Outpaint: nu s-a gasit outputul.');
 
-    res.json({ stage: 'done', images: { extended: ext } });
+    res.json({ stage: 'done', seed: useSeed, images: { extended: ext } });
   } catch (e) {
     res.status(500).json({ error: e.message, details: e.details });
   }
@@ -233,6 +237,52 @@ app.post('/api/edit', async (req, res) => {
   } catch (e) {
     res.status(500).json({ error: e.message, details: e.details });
   }
+});
+
+function readHistoryIndex() {
+  try { return JSON.parse(fs.readFileSync(HISTORY_INDEX, 'utf8')); } catch { return []; }
+}
+
+function writeHistoryIndex(list) {
+  fs.writeFileSync(HISTORY_INDEX, JSON.stringify(list, null, 2));
+}
+
+app.post('/api/history', upload.single('image'), (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'Niciun fisier primit.' });
+    const label = String(req.body.label || '').slice(0, 40);
+    const kind = String(req.body.kind || 'outpaint').slice(0, 20);
+    const seed = req.body.seed != null && req.body.seed !== '' ? String(req.body.seed).slice(0, 40) : null;
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + '_' +
+                  pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds()) + '_' +
+                  Math.random().toString(36).slice(2, 6);
+    const file = stamp + '.png';
+    fs.writeFileSync(path.join(HISTORY_DIR, file), req.file.buffer);
+    const list = readHistoryIndex();
+    list.push({ file, savedAt: now.toISOString(), label, kind, seed });
+    writeHistoryIndex(list);
+    res.json({ ok: true, file });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/history', (req, res) => {
+  res.json({ items: readHistoryIndex().slice().reverse() });
+});
+
+app.get('/api/history/image', (req, res) => {
+  const file = path.basename(String(req.query.file || ''));
+  const full = path.join(HISTORY_DIR, file);
+  if (!file || !fs.existsSync(full)) return res.status(404).send('inexistent');
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.query.download) {
+    const label = String(req.query.label || '').replace(/[^\w.-]+/g, '_');
+    res.setHeader('Content-Disposition', 'attachment; filename="istoric_' + (label || file) + '.png"');
+  }
+  res.sendFile(full);
 });
 
 app.get('/api/image', async (req, res) => {

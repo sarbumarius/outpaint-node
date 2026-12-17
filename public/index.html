@@ -151,6 +151,68 @@
     padding: 8px 14px; border-radius: 8px; font-size: 13px; cursor: pointer; text-decoration: none;
   }
   .result-actions a:hover, .result-actions button:hover { border-color: var(--accent); }
+
+  .gallery {
+    display: flex; gap: 8px; overflow-x: auto; padding: 2px; flex: 0 0 auto;
+    min-height: 0; max-height: 84px;
+  }
+  .gallery:empty { display: none; }
+  .g-item {
+    position: relative; flex: 0 0 auto; width: 76px; height: 76px; border-radius: 8px;
+    border: 2px solid var(--border); overflow: hidden; cursor: pointer; background: #0a0c10;
+    padding: 0; transition: border-color .15s;
+  }
+  .g-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .g-item:hover { border-color: var(--accent); }
+  .g-item.selected { border-color: var(--accent); box-shadow: 0 0 8px rgba(79,140,255,.55); }
+  .g-item .g-idx {
+    position: absolute; top: 3px; left: 3px; background: rgba(15,17,21,.8); color: var(--text);
+    font-size: 10px; border-radius: 4px; padding: 1px 5px; pointer-events: none;
+  }
+  .g-item .g-seed {
+    position: absolute; bottom: 3px; right: 3px; background: rgba(15,17,21,.8); color: var(--muted);
+    font-size: 9px; border-radius: 4px; padding: 1px 4px; pointer-events: none;
+    max-width: 90%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  .side-tab {
+    position: fixed; right: 0; top: 50%; transform: translateY(-50%); z-index: 60;
+    writing-mode: vertical-rl; text-orientation: mixed;
+    background: var(--panel2); border: 1px solid var(--border); border-right: none;
+    color: var(--text); padding: 16px 7px; font-size: 13px; letter-spacing: .06em;
+    border-radius: 10px 0 0 10px; cursor: pointer;
+  }
+  .side-tab:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  .offcanvas {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(360px, 92vw); z-index: 70;
+    background: var(--panel); border-left: 1px solid var(--border);
+    transform: translateX(105%); transition: transform .25s ease;
+    display: flex; flex-direction: column; padding: 14px; gap: 10px;
+    box-shadow: -8px 0 24px rgba(0,0,0,.4);
+  }
+  .offcanvas.open { transform: translateX(0); }
+  .offcanvas header { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; }
+  .offcanvas header h2 { font-size: 13px; margin: 0; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+  .offcanvas .close-x {
+    background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    width: 30px; height: 30px; border-radius: 8px; cursor: pointer; font-size: 15px; line-height: 1;
+  }
+  .offcanvas .close-x:hover { border-color: var(--accent); }
+  .hist-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+  .hist-item {
+    display: flex; gap: 10px; align-items: center; background: var(--panel2);
+    border: 1px solid var(--border); border-radius: 10px; padding: 6px; flex: 0 0 auto;
+  }
+  .hist-item img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; background: #0a0c10; flex: 0 0 auto; }
+  .hist-meta { min-width: 0; flex: 1 1 auto; font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .hist-meta b { color: var(--text); display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hist-dl {
+    flex: 0 0 auto; background: var(--panel); border: 1px solid var(--border); color: var(--text);
+    padding: 6px 10px; border-radius: 8px; font-size: 12px; cursor: pointer; text-decoration: none;
+  }
+  .hist-dl:hover { border-color: var(--accent); }
+  .hist-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 30px 10px; }
 </style>
 </head>
 <body>
@@ -212,6 +274,7 @@
         <div class="field"><label>Pași</label><input type="number" id="steps" value="20" min="1" max="100"></div>
         <div class="field"><label>Guidance</label><input type="number" id="guidance" value="30" min="1" max="100"></div>
         <div class="field"><label>Feather</label><input type="number" id="featheringNum" value="24" min="0" max="256"></div>
+        <div class="field"><label>Generări</label><input type="number" id="batchCount" value="1" min="1" max="16" title="Câte variante cu seed random se generează"></div>
       </div>
     </fieldset>
 
@@ -227,7 +290,8 @@
       <img id="resultImg" style="display:none;" alt="rezultat" draggable="false">
       <span class="zoom-badge" id="zoomBadge">100%</span>
     </div>
-    <textarea id="editPrompt" placeholder="Prompt pentru următoarea imagine (Ideogram 4.6 edit) — ex: face clar, elimin mașina, schimb fundalul..." style="min-height:48px;"></textarea>
+    <div class="gallery" id="gallery"></div>
+    <textarea id="editPrompt" placeholder="Prompt pentru următoarea imagine (Ideogram 4.6 edit) — selectează imaginea din galerie pe care vrei s-o modifici..." style="min-height:48px;"></textarea>
     <button class="primary" id="editGo" disabled style="padding:10px;font-size:14px;">Generează următoarea imagine</button>
     <div class="result-actions" id="resultActions" style="display:none;">
       <a id="downloadLink" download="outpaint_final.png" href="#">Descarcă</a>
@@ -235,6 +299,16 @@
     </div>
   </div>
 </div>
+
+<button class="side-tab" id="historyTab" title="Istoric generări">Istoric generări</button>
+
+<aside class="offcanvas" id="historyPanel" aria-hidden="true">
+  <header>
+    <h2>Istoric generări</h2>
+    <button class="close-x" id="historyClose" title="Închide">✕</button>
+  </header>
+  <div class="hist-list" id="histList"><div class="hist-empty">Se încarcă...</div></div>
+</aside>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -448,7 +522,7 @@ async function runOutpaint() {
   });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || 'Outpaint eșuat');
-  return j.images.extended;
+  return { img: j.images.extended, seed: j.seed };
 }
 
 async function runStage1() {
@@ -469,10 +543,14 @@ async function runStage2() {
   $('generate').disabled = true;
   try {
     if (!rmbgImages) await runRmbg(uploadedName);
-    const extended = await runOutpaint();
-    setMsg('Se compune subiectul peste rezultat...', '');
-    await composeAndShow(extended, rmbgImages.foreground, +$('leftNum').value, +$('topNum').value);
-    setMsg('Gata!', 'ok');
+    const count = Math.max(1, Math.min(16, +$('batchCount').value || 1));
+    for (let i = 0; i < count; i++) {
+      setMsg(count > 1 ? `Flux 2: se extinde fundalul... (${i + 1}/${count}, seed random)` : 'Flux 2: se extinde fundalul...', '');
+      const { img, seed } = await runOutpaint();
+      setMsg(`Se compune subiectul peste rezultat... (${i + 1}/${count})`, '');
+      await composeAndShow(img, rmbgImages.foreground, +$('leftNum').value, +$('topNum').value, seed);
+    }
+    setMsg(`Gata! ${count} ${count === 1 ? 'variantă generată' : 'variante generate'}. Selectează din galerie imaginea de modificat.`, 'ok');
   } catch (e) {
     setMsg(e.message, 'err');
   } finally {
@@ -483,9 +561,55 @@ async function runStage2() {
 
 $('generate').addEventListener('click', runStage2);
 
-let lastResultBlob = null;
+let gallery = [];        // [{ id, url, blob, seed, label }]
+let selectedId = null;
+let gCounter = 0;
 
-async function composeAndShow(extended, foreground, left, top) {
+function addToGallery(blob, seed, label, kind) {
+  const id = ++gCounter;
+  const item = { id, url: URL.createObjectURL(blob), blob, seed, label: label || ('#' + id) };
+  gallery.push(item);
+  saveToHistory(blob, label, kind || 'outpaint', seed);
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = 'g-item';
+  el.dataset.id = String(id);
+  el.title = label ? label + (seed != null ? ' · seed ' + seed : '') : (seed != null ? 'seed ' + seed : '');
+  const img = document.createElement('img');
+  img.src = item.url;
+  img.alt = 'varianta ' + id;
+  el.appendChild(img);
+  const idx = document.createElement('span');
+  idx.className = 'g-idx';
+  idx.textContent = item.label;
+  el.appendChild(idx);
+  if (seed != null) {
+    const sd = document.createElement('span');
+    sd.className = 'g-seed';
+    sd.textContent = seed;
+    el.appendChild(sd);
+  }
+  el.addEventListener('click', () => selectItem(id));
+  $('gallery').appendChild(el);
+  selectItem(id);
+  return item;
+}
+
+function selectItem(id) {
+  const item = gallery.find(g => g.id === id);
+  if (!item) return;
+  selectedId = id;
+  document.querySelectorAll('.g-item').forEach(el => el.classList.toggle('selected', +el.dataset.id === id));
+  resetZoom();
+  $('resultImg').src = item.url;
+  $('resultImg').style.display = 'block';
+  $('downloadLink').href = item.url;
+  $('emptyState').style.display = 'none';
+  $('resultActions').style.display = 'flex';
+  $('editGo').disabled = false;
+}
+
+async function composeAndShow(extended, foreground, left, top, seed) {
   const [bgImg, fgImg] = await Promise.all([loadImage(imgUrl(extended)), loadImage(imgUrl(foreground))]);
   const canvas = document.createElement('canvas');
   canvas.width = bgImg.naturalWidth; canvas.height = bgImg.naturalHeight;
@@ -493,29 +617,22 @@ async function composeAndShow(extended, foreground, left, top) {
   ctx.drawImage(bgImg, 0, 0);
   ctx.drawImage(fgImg, left, top, fgImg.naturalWidth, fgImg.naturalHeight);
   const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
-  showResult(blob);
+  addToGallery(blob, seed, null);
 }
 
-function showResult(blob) {
-  lastResultBlob = blob;
-  const url = URL.createObjectURL(blob);
-  resetZoom();
-  $('resultImg').src = url;
-  $('resultImg').style.display = 'block';
-  $('downloadLink').href = url;
-  $('emptyState').style.display = 'none';
-  $('resultActions').style.display = 'flex';
-  $('editGo').disabled = false;
+function showResult(blob, label, kind) {
+  addToGallery(blob, null, label, kind || 'outpaint');
 }
 
 async function runEdit() {
-  if (!lastResultBlob) { setMsg('Nu există imagine de editat.', 'err'); return; }
+  const sel = gallery.find(g => g.id === selectedId);
+  if (!sel) { setMsg('Selectează întâi o imagine din galerie.', 'err'); return; }
   $('editGo').disabled = true;
   $('progress').classList.add('show');
-  setMsg('Ideogram 4.6: se generează următoarea imagine...', '');
+  setMsg('Ideogram 4.6: se modifică ' + sel.label + '...', '');
   try {
     const form = new FormData();
-    form.append('image', lastResultBlob, 'edit_input.png');
+    form.append('image', sel.blob, 'edit_input.png');
     const up = await fetch('/api/upload', { method: 'POST', body: form });
     const uj = await up.json();
     if (!up.ok) throw new Error(uj.error || 'Upload eșuat');
@@ -527,8 +644,9 @@ async function runEdit() {
     });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Ideogram edit eșuat');
-    showResult(await (await fetch(imgUrl(j.images.edited))).blob());
-    setMsg('Gata! Imaginea următoare a fost generată.', 'ok');
+    const blob = await (await fetch(imgUrl(j.images.edited))).blob();
+    showResult(blob, '✎' + sel.label, 'edit');
+    setMsg('Gata! Imaginea modificată a fost adăugată în galerie.', 'ok');
   } catch (e) {
     setMsg(e.message, 'err');
   } finally {
@@ -548,12 +666,85 @@ function loadImage(src) {
 }
 
 $('newGen').addEventListener('click', () => {
+  gallery.forEach(g => URL.revokeObjectURL(g.url));
+  gallery = [];
+  selectedId = null;
+  gCounter = 0;
+  $('gallery').innerHTML = '';
   $('resultImg').style.display = 'none';
   $('emptyState').style.display = 'block';
   $('resultActions').style.display = 'none';
-  lastResultBlob = null;
   $('editGo').disabled = true;
 });
+
+// ---------- Istoric generări (persistat pe server) ----------
+
+function fmtDate(iso) {
+  const d = new Date(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + '.' + d.getFullYear() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+async function saveToHistory(blob, label, kind, seed) {
+  try {
+    const form = new FormData();
+    form.append('image', blob, 'istoric.png');
+    form.append('label', label || '');
+    form.append('kind', kind || 'outpaint');
+    if (seed != null) form.append('seed', String(seed));
+    await fetch('/api/history', { method: 'POST', body: form });
+  } catch (e) { /* istoricul nu trebuie să strice fluxul principal */ }
+}
+
+async function loadHistory() {
+  const list = $('histList');
+  list.innerHTML = '<div class="hist-empty">Se încarcă...</div>';
+  try {
+    const r = await fetch('/api/history');
+    const j = await r.json();
+    if (!r.ok || !j.items || !j.items.length) {
+      list.innerHTML = '<div class="hist-empty">Nicio generare salvată încă.</div>';
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const it of j.items) {
+      const row = document.createElement('div');
+      row.className = 'hist-item';
+      const img = document.createElement('img');
+      img.src = '/api/history/image?file=' + encodeURIComponent(it.file);
+      img.alt = it.label || it.file;
+      img.loading = 'lazy';
+      row.appendChild(img);
+      const meta = document.createElement('div');
+      meta.className = 'hist-meta';
+      const b = document.createElement('b');
+      b.textContent = (it.label ? it.label + ' · ' : '') + (it.kind === 'edit' ? 'Ideogram edit' : 'Outpaint');
+      meta.appendChild(b);
+      const when = document.createElement('span');
+      when.textContent = fmtDate(it.savedAt) + (it.seed ? ' · seed ' + it.seed : '');
+      meta.appendChild(when);
+      row.appendChild(meta);
+      const dl = document.createElement('a');
+      dl.className = 'hist-dl';
+      dl.textContent = 'Descarcă';
+      dl.href = '/api/history/image?file=' + encodeURIComponent(it.file) + '&download=1&label=' + encodeURIComponent((it.label || 'fara_eticheta') + '_' + it.file);
+      dl.download = '';
+      row.appendChild(dl);
+      frag.appendChild(row);
+    }
+    list.innerHTML = '';
+    list.appendChild(frag);
+  } catch (e) {
+    list.innerHTML = '<div class="hist-empty">Eroare: ' + e.message + '</div>';
+  }
+}
+
+function openHistory() { $('historyPanel').classList.add('open'); $('historyPanel').setAttribute('aria-hidden', 'false'); loadHistory(); }
+function closeHistory() { $('historyPanel').classList.remove('open'); $('historyPanel').setAttribute('aria-hidden', 'true'); }
+
+$('historyTab').addEventListener('click', openHistory);
+$('historyClose').addEventListener('click', closeHistory);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeHistory(); });
 
 const viewer = $('viewer'), resultImg = $('resultImg'), zoomBadge = $('zoomBadge');
 let scale = 1, tx = 0, ty = 0, panning = false, px = 0, py = 0, badgeTimer = null;
@@ -594,5 +785,6 @@ window.addEventListener('mousemove', (e) => {
 window.addEventListener('mouseup', () => { panning = false; viewer.classList.remove('panning'); });
 viewer.addEventListener('dblclick', resetZoom);
 </script>
+
 </body>
 </html>
