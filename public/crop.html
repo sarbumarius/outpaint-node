@@ -427,7 +427,9 @@ $('fileInput').onchange = (e) => {
   lastCrop = null;
   placedFinal = false;
   if (cropper) cropper.replace(imageUrl, false);
-  hint.textContent = 'Poză încărcată — dublu-click pe poza plasată pentru crop nou';
+  // o plasăm imediat în SVG, ca la încărcarea inițială
+  if (bbox) autoPlace();
+  hint.textContent = 'Poză schimbată — plasată în zona marcată. Dublu-click pe poză = crop nou.';
 };
 
 btnDownload.onclick = () => {
