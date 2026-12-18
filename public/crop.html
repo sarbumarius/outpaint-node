@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crop poză în SVG — Flux Outpaint</title>
+<link rel="stylesheet" href="/assets/cropper.min.css">
+<style>
+  :root { --bg: #0f1115; --panel: #181b22; --border: #2a2f3a; --text: #e8eaed; --muted: #9aa3b2; --accent: #4f8cff; --mag: #ec008c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  header {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 50;
+  }
+  header h1 { font-size: 15px; margin: 0 12px 0 0; font-weight: 600; }
+  header a { color: var(--accent); font-size: 13px; text-decoration: none; }
+  button, .filebtn {
+    background: #232834; color: var(--text); border: 1px solid #333a48; border-radius: 6px;
+    padding: 7px 14px; font-size: 13px; cursor: pointer;
+  }
+  button:hover, .filebtn:hover { background: #2b3242; }
+  button.primary { background: var(--mag); border-color: var(--mag); color: #fff; font-weight: 600; }
+  button.primary:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .4; cursor: default; }
+  input[type=file] { display: none; }
+  #hint { font-size: 12px; color: var(--muted); margin-left: auto; }
+  #floatBtns { position: fixed; right: 22px; bottom: 22px; z-index: 60; display: flex; flex-direction: column; gap: 10px; }
+  .fab {
+    background: var(--mag); color: #fff; border: none; border-radius: 999px;
+    padding: 13px 20px; font-size: 14px; font-weight: 600; cursor: pointer;
+    box-shadow: 0 6px 18px rgba(0,0,0,.45);
+  }
+  .fab:hover { filter: brightness(1.12); }
+  .fab.fab2 { background: var(--accent); }
+  #stageWrap { display: flex; justify-content: center; align-items: center; height: calc(100vh - 100px); padding: 10px; overflow: hidden; position: relative; }
+  #guideBar {
+    position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+    background: rgba(15,17,21,.9); border: 1px solid var(--border); border-radius: 999px;
+    padding: 7px 16px; font-size: 12px; color: var(--text); white-space: nowrap;
+    display: none; z-index: 40; pointer-events: none;
+  }
+  #guideBar b { color: #6fc3ff; font-weight: 600; }
+  #guideBar i { color: #ff7ac8; font-style: normal; font-weight: 600; }
+  #stage { height: 100%; display: flex; align-items: center; justify-content: center; }
+  #stage svg { width: auto; height: 100%; max-width: 98vw; max-height: 100%; display: block; background: #fff; border-radius: 8px; }
+  #poza path { cursor: pointer; }
+  #poza.placed path { opacity: .25; }
+  #overlay {
+    display: none; position: fixed; inset: 0; background: rgba(10,12,16,.88);
+    z-index: 100; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  }
+  #overlay.open { display: flex; }
+  #cropperBox { background: #111; border-radius: 8px; padding: 8px; max-width: 92vw; max-height: 78vh; }
+  #cropperBox img { display: block; max-width: 88vw; max-height: 70vh; }
+  #modalBtns { display: flex; gap: 10px; }
+  #modalTitle { font-size: 14px; color: #cbd2de; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">💡 Crop poză în SVG</h1>
+  <a href="/">← Flux Outpaint</a>
+  <button id="btnCrop" class="primary" disabled>Crop în zona marcată</button>
+  <label class="filebtn">📁 Schimbă poza<input type="file" id="fileInput" accept="image/*"></label>
+  <button id="btnReset" disabled>Resetați poziția</button>
+  <button id="btnDownload" disabled>⬇ Descarcă SVG cu poza</button>
+  <button id="btnDownloadFoto" disabled>⬇ Descarcă poza</button>
+  <span id="hint">Se încarcă…</span>
+</header>
+
+<div id="stageWrap"><div id="stage">Se încarcă SVG…</div><div id="guideBar"></div></div>
+
+<div id="floatBtns">
+  <button id="btnToFlux" class="fab fab2" disabled>➜ Du-te în fluxul cu extend</button>
+</div>
+
+<div id="overlay">
+  <div id="modalTitle">Trage de colțuri pentru mărime, rotița mouse = zoom, trage în imagine pentru poziționare.</div>
+  <div id="cropperBox"><img id="cropImg" alt="poza"></div>
+  <div id="modalBtns">
+    <button id="btnApply" class="primary">✔ Aplică</button>
+    <button id="btnCancel">Anulează</button>
+  </div>
+</div>
+
+<script src="/assets/cropper.min.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const stage = $('stage'), overlay = $('overlay'), hint = $('hint');
+const btnCrop = $('btnCrop'), btnReset = $('btnReset'), btnDownload = $('btnDownload');
+
+const DEF_SVG = 'https://darurialese.com/statistici/preluare-produse/1239350_lampaledmajorat18_grafica_gravare.svg';
+const DEF_FOTO = 'https://darurialese.com/productie/foto_clienti/1797513788-WhatsApp%20Image%202026-12-17%20at%2015.22.44.jpeg';
+
+let svgEl = null, pozaPath = null, bbox = null;
+let cropper = null, placed = null;
+let imageUrl = null;
+let lastCrop = null; // dataURL al ultimei poze decupate (pentru fluxul cu extend)
+let placedFinal = false; //true = in SVG e aplicat rezultatul final din flux
+const BLEED = 20; // bleed +20px in unitatile SVG, ca artboard peste zona de crop
+let guideEls = null;
+let manualRect = null, drawing = null, rectEl = null;
+
+const proxy = (u) => '/api/proxy?url=' + encodeURIComponent(u);
+
+async function loadSources(svgUrl, fotoUrl, finalUrl) {
+  // reset complet
+  guideEls = null;
+  placedFinal = false;
+  removePlaced();
+  if (cropper) { cropper.destroy(); cropper = null; }
+  manualRect = null; drawing = null;
+  if (rectEl) { rectEl.remove(); rectEl = null; }
+  btnCrop.disabled = true; btnReset.disabled = true; btnDownload.disabled = false;
+  $('btnDownloadFoto').disabled = true;
+  hint.textContent = 'Se încarcă…';
+
+  imageUrl = URL.createObjectURL(await (await fetch(proxy(fotoUrl))).blob());
+  $('cropImg').src = imageUrl;
+
+  let txt = await (await fetch(proxy(svgUrl))).text();
+  txt = txt.replace(/<metadata>[\s\S]*?<\/metadata>/g, '');
+  stage.innerHTML = txt;
+  svgEl = stage.querySelector('svg');
+  btnCrop.disabled = false;
+
+
+  const zone = svgEl.querySelector('#poza');
+  if (zone && zone.querySelector('path, rect, circle, ellipse, polygon')) {
+    pozaPath = zone.querySelector('path');
+    bbox = zone.getBBox();
+    pozaPath.addEventListener('click', () => openCropper());
+    hint.textContent = 'Zonă marcată găsită — crop automat aplicat. Dublu-click pe poză = crop din nou.';
+    if (finalUrl) placeFinal(finalUrl); else autoPlace();
+  } else {
+    pozaPath = null;
+    hint.textContent = 'SVG fără zonă marcată: desenează cu mouse-ul dreptunghiul unde vrei poza.';
+    enableManualDraw();
+  }
+  refreshGuides();
+}
+
+function autoPlace() {
+  const img = new Image();
+  img.onload = () => placePhoto(canvasFromImage(img, null), true);
+  img.src = imageUrl;
+}
+
+function canvasFromImage(img, rect) {
+  const ar = rect ? rect.w / rect.h : bbox.width / bbox.height;
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  let sw = iw, sh = iw / ar;
+  if (sh > ih) { sh = ih; sw = ih * ar; }
+  const sx = (iw - sw) / 2, sy = (ih - sh) / 2;
+  const maxSide = 2400;
+  const scale = Math.min(1, maxSide / Math.max(sw, sh));
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw * scale); c.height = Math.round(sh * scale);
+  c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.92);
+}
+
+function openCropper() {
+  overlay.classList.add('open');
+  // sursa cropper-ului = ce e plasat acum in SVG (finalul din flux sau ultimul crop),
+  // nu neaparat poza initiala — altfel "Crop din nou" pierdea realizarea
+  const src = lastCrop || imageUrl;
+  $('cropImg').src = src;
+  if (!cropper) {
+    cropper = new Cropper($('cropImg'), {
+      aspect: bbox ? bbox.width / bbox.height : 1,
+      viewMode: 1, autoCropArea: 0.9, responsive: true,
+      background: false, modal: false, guides: false,
+      cropBoxMovable: true, cropBoxResizable: true,
+    });
+  } else {
+    cropper.replace(src, false);
+  }
+}
+
+$('btnCancel').onclick = () => overlay.classList.remove('open');
+$('btnApply').onclick = () => {
+  const canvas = cropper.getCroppedCanvas({ maxWidth: 2400, maxHeight: 2400, fillColor: '#fff' });
+  placePhoto(canvas.toDataURL('image/jpeg', 0.92));
+  overlay.classList.remove('open');
+};
+
+function svgPoint(evt) {
+  const pt = svgEl.createSVGPoint();
+  pt.x = evt.clientX; pt.y = evt.clientY;
+  return pt.matrixTransform(svgEl.getScreenCTM().inverse());
+}
+
+function placePhoto(dataUrl) {
+  removePlaced();
+  const NS = 'http://www.w3.org/2000/svg';
+  let defs = svgEl.querySelector('defs');
+  if (!defs) { defs = document.createElementNS(NS, 'defs'); svgEl.prepend(defs); }
+  const clip = document.createElementNS(NS, 'clipPath');
+  clip.setAttribute('id', 'clipPoza');
+  if (manualRect && !pozaPath) {
+    const r = document.createElementNS(NS, 'rect');
+    r.setAttribute('x', manualRect.x); r.setAttribute('y', manualRect.y);
+    r.setAttribute('width', manualRect.w); r.setAttribute('height', manualRect.h);
+    clip.appendChild(r);
+  } else {
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', pozaPath.getAttribute('d'));
+    clip.appendChild(p);
+  }
+  defs.appendChild(clip);
+
+  const g = document.createElementNS(NS, 'g');
+  g.setAttribute('clip-path', 'url(#clipPoza)');
+  g.setAttribute('id', 'pozaPlasata');
+  const img = document.createElementNS(NS, 'image');
+  img.setAttribute('href', dataUrl);
+  img.setAttribute('x', bbox.x); img.setAttribute('y', bbox.y);
+  img.setAttribute('width', bbox.width); img.setAttribute('height', bbox.height);
+  img.setAttribute('preserveAspectRatio', 'xMidYMid slice');
+  img.style.cursor = 'move';
+  g.appendChild(img);
+  svgEl.appendChild(g);
+  if (pozaPath) pozaPath.parentNode.classList.add('placed');
+
+  placed = { g, img, tx: 0, ty: 0, scale: 1 };
+  lastCrop = dataUrl;
+  btnReset.disabled = false;
+  btnDownload.disabled = false;
+  $('btnDownloadFoto').disabled = false;
+  $('btnToFlux').disabled = false;
+  hint.textContent = 'Trage poza cu mouse-ul; rotița = mărește/micăște; dublu-click = crop din nou';
+  wirePhoto(img);
+  refreshGuides();
+}
+
+// interactions comune pentru poza plasata (drag / wheel / dublu-click)
+function wirePhoto(img) {
+  let drag = null;
+  img.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    img.setPointerCapture(e.pointerId);
+    const p = svgPoint(e);
+    drag = { sx: p.x, sy: p.y, tx: placed.tx, ty: placed.ty };
+  });
+  img.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const p = svgPoint(e);
+    placed.tx = drag.tx + (p.x - drag.sx);
+    placed.ty = drag.ty + (p.y - drag.sy);
+    applyTransform();
+  });
+  img.addEventListener('pointerup', () => { drag = null; });
+  img.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const f = e.deltaY < 0 ? 1.08 : 1 / 1.08;
+    placed.scale = Math.min(8, Math.max(0.2, placed.scale * f));
+    applyTransform();
+  }, { passive: false });
+  img.addEventListener('dblclick', openCropper);
+}
+
+// rezultatul final din flux: il arata in SVG INSIDE zona marcata (#poza),
+// clipuit la forma elementului din layer — nu ca dreptunghi peste desen
+function placeFinal(dataUrl) {
+  removePlaced();
+  const NS = 'http://www.w3.org/2000/svg';
+  let defs = svgEl.querySelector('defs');
+  if (!defs) { defs = document.createElementNS(NS, 'defs'); svgEl.prepend(defs); }
+  let clip = defs.querySelector('#clipPoza');
+  if (!clip) {
+    clip = document.createElementNS(NS, 'clipPath');
+    clip.setAttribute('id', 'clipPoza');
+    if (manualRect && !pozaPath) {
+      const r = document.createElementNS(NS, 'rect');
+      r.setAttribute('x', manualRect.x); r.setAttribute('y', manualRect.y);
+      r.setAttribute('width', manualRect.w); r.setAttribute('height', manualRect.h);
+      clip.appendChild(r);
+    } else {
+      const p = document.createElementNS(NS, 'path');
+      p.setAttribute('d', pozaPath.getAttribute('d'));
+      clip.appendChild(p);
+    }
+    defs.appendChild(clip);
+  }
+  const g = document.createElementNS(NS, 'g');
+  g.setAttribute('clip-path', 'url(#clipPoza)');
+  g.setAttribute('id', 'pozaPlasata');
+  const img = document.createElementNS(NS, 'image');
+  img.setAttribute('href', dataUrl);
+  // canvasul final e cat tintea albastra, iar poza din el e aliniata cu zona:
+  // il asezam pe dreptunghiul bleed, dar clipu-l tinem in forma zonei marcate
+  img.setAttribute('x', bbox.x - BLEED); img.setAttribute('y', bbox.y - BLEED);
+  img.setAttribute('width', bbox.width + BLEED * 2); img.setAttribute('height', bbox.height + BLEED * 2);
+  img.setAttribute('preserveAspectRatio', 'xMidYMid slice');
+  img.style.cursor = 'move';
+  g.appendChild(img);
+  svgEl.appendChild(g);
+  if (pozaPath) pozaPath.parentNode.classList.add('placed');
+  placedFinal = true;
+  placed = { g, img, tx: 0, ty: 0, scale: 1 };
+  lastCrop = dataUrl;
+  btnReset.disabled = false;
+  btnDownload.disabled = false;
+  $('btnDownloadFoto').disabled = false;
+  $('btnToFlux').disabled = false;
+
+  hint.textContent = 'Rezultatul final e aplicat în SVG, în zona marcată (clipuit la forma elementului). Dublu-click = crop nou; „Descarcă SVG cu poza" exportă tot.';
+  wirePhoto(img);
+  refreshGuides();
+}
+
+function applyTransform() {
+  const cx = bbox.x + bbox.width / 2, cy = bbox.y + bbox.height / 2;
+  placed.img.setAttribute('transform',
+    `translate(${cx + placed.tx} ${cy + placed.ty}) scale(${placed.scale}) translate(${-cx} ${-cy})`);
+  refreshGuides();
+}
+
+// ghidaje vizuale: artboard cu bleed +20 peste zona de crop, dreptunghiul pozei
+// (cat e poza, in mov, si vazut chiar cand e decupata) + intersectia hasurata
+function ratioTxt(w, h) {
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  const rw = Math.round(w), rh = Math.round(h);
+  const d = gcd(rw, rh) || 1;
+  const a = rw / d, b = rh / d;
+  return (a <= 40 && b <= 40) ? `${a}:${b}` : (w / h).toFixed(2) + ':1';
+}
+
+function ensureGuides() {
+  if (guideEls) return guideEls;
+  const NS = 'http://www.w3.org/2000/svg';
+  let defs = svgEl.querySelector('defs');
+  if (!defs) { defs = document.createElementNS(NS, 'defs'); svgEl.prepend(defs); }
+  if (!defs.querySelector('#hatchGuide')) {
+    const pat = document.createElementNS(NS, 'pattern');
+    pat.setAttribute('id', 'hatchGuide');
+    pat.setAttribute('patternUnits', 'userSpaceOnUse');
+    pat.setAttribute('width', '7'); pat.setAttribute('height', '7');
+    pat.setAttribute('patternTransform', 'rotate(45)');
+    const ln = document.createElementNS(NS, 'line');
+    ln.setAttribute('x1', '0'); ln.setAttribute('y1', '0');
+    ln.setAttribute('x2', '0'); ln.setAttribute('y2', '7');
+    ln.setAttribute('stroke', '#f5a623'); ln.setAttribute('stroke-width', '2');
+    pat.appendChild(ln);
+    defs.appendChild(pat);
+  }
+  const mk = (id, attrs) => {
+    const r = document.createElementNS(NS, 'rect');
+    r.setAttribute('id', id);
+    for (const [k, v] of Object.entries(attrs)) r.setAttribute(k, v);
+    r.style.pointerEvents = 'none';
+    svgEl.appendChild(r);
+    return r;
+  };
+  guideEls = {
+    bleed: mk('bleedRect', { fill: 'none', stroke: '#29b6f6', 'stroke-width': 1.6, 'stroke-dasharray': '7 5' }),
+    inter: mk('interRect', { fill: 'url(#hatchGuide)', 'fill-opacity': .55, stroke: '#f5a623', 'stroke-width': .8 }),
+    photo: mk('photoRect', { fill: 'none', stroke: '#ec008c', 'stroke-width': 1.6, 'stroke-dasharray': '4 4' }),
+  };
+  return guideEls;
+}
+
+function refreshGuides() {
+  if (!svgEl || !bbox) return;
+  const g = ensureGuides();
+  // ghidajele rămân deasupra pozei plasate; hașura sub conturul albastru
+  [g.inter, g.bleed, g.photo].forEach((r) => svgEl.appendChild(r));
+  const set = (r, x, y, w, h) => {
+    const vis = w > 0.5 && h > 0.5;
+    r.style.display = vis ? '' : 'none';
+    if (!vis) return;
+    r.setAttribute('x', x); r.setAttribute('y', y);
+    r.setAttribute('width', w); r.setAttribute('height', h);
+  };
+  const bx = bbox.x - BLEED, by = bbox.y - BLEED;
+  const bw = bbox.width + BLEED * 2, bh = bbox.height + BLEED * 2;
+  set(g.bleed, bx, by, bw, bh);
+
+  let pr = null;
+  if (placed) {
+    if (placedFinal) {
+      // finalul e clipuit in zona marcata: dreptunghiul mov = cat e poza = zona
+      pr = { x: bbox.x, y: bbox.y, w: bbox.width, h: bbox.height };
+    } else {
+      const cx = bbox.x + bbox.width / 2 + placed.tx;
+      const cy = bbox.y + bbox.height / 2 + placed.ty;
+      const w = bbox.width * placed.scale, h = bbox.height * placed.scale;
+      pr = { x: cx - w / 2, y: cy - h / 2, w, h };
+    }
+  }
+  set(g.photo, pr ? pr.x : 0, pr ? pr.y : 0, pr ? pr.w : 0, pr ? pr.h : 0);
+
+  // hașura = tot dreptunghiul albastru (bleed): e ținta finală — poza cropuită
+  // rămâne în interiorul lui, restul se acoperă cu extend
+  set(g.inter, bx, by, bw, bh);
+
+  const bar = document.getElementById('guideBar');
+  bar.style.display = 'block';
+  bar.innerHTML =
+    `<b>Țintă hașurată (bleed +20):</b> ${Math.round(bw)}×${Math.round(bh)}` +
+    ` &nbsp;·&nbsp; <b>Zonă crop:</b> ${Math.round(bbox.width)}×${Math.round(bbox.height)}` +
+    ` &nbsp;·&nbsp; <i>Poză:</i> ${pr ? Math.round(pr.w) + '×' + Math.round(pr.h) + ' (' + ratioTxt(pr.w, pr.h) + ')' : '—'}`;
+}
+
+function removePlaced() {
+  if (!svgEl) return;
+  const old = svgEl.querySelector('#pozaPlasata');
+  if (old) old.remove();
+  const oldClip = svgEl.querySelector('#clipPoza');
+  if (oldClip) oldClip.remove();
+  if (pozaPath) pozaPath.parentNode.classList.remove('placed');
+  placed = null;
+  refreshGuides();
+}
+
+btnReset.onclick = () => { if (placed) { placed.tx = 0; placed.ty = 0; placed.scale = 1; applyTransform(); } };
+
+$('fileInput').onchange = (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  imageUrl = URL.createObjectURL(f);
+  $('cropImg').src = imageUrl;
+  // poză nouă => sursa cropper-ului devine ea, nu vechiul final/crop
+  lastCrop = null;
+  placedFinal = false;
+  if (cropper) cropper.replace(imageUrl, false);
+  hint.textContent = 'Poză încărcată — dublu-click pe poza plasată pentru crop nou';
+};
+
+btnDownload.onclick = () => {
+  const clone = svgEl.cloneNode(true);
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  // ghidajele sunt doar vizuale: nu se exporta in SVG
+  clone.querySelectorAll('#bleedRect, #photoRect, #interRect, #hatchGuide').forEach((n) => n.remove());
+  const blob = new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'grafica_cu_poza.svg';
+  a.click();
+};
+
+// descarcă imaginea plasată (cropul sau finalul din flux), la rezoluția ei
+$('btnDownloadFoto').onclick = () => {
+  if (!lastCrop) return;
+  const ext = lastCrop.startsWith('data:image/png') ? 'png' : 'jpg';
+  const a = document.createElement('a');
+  a.href = lastCrop;
+  a.download = 'poza_' + (ORDER_ID || 'comanda') + '.' + ext;
+  a.click();
+};
+
+btnCrop.addEventListener('click', () => openCropper());
+$('btnToFlux').addEventListener('click', sendToFlux);
+
+// poza decupata curenta => o trimite in fluxul principal (outpaint/extend)
+// compunem: tinta = dreptunghiul albastru cu gaura magenta + poza plasata in el;
+// mask = alb pe gaura (de completat), negru pe poza existenta
+async function sendToFlux() {
+  if (!lastCrop || !bbox) { hint.textContent = 'Nu exista inca o poza decupata.'; return; }
+  hint.textContent = 'Se compun tinta + mask + poza...';
+  try {
+    const S = 8; // pixeli per unitate SVG
+    const bx = bbox.x - BLEED, by = bbox.y - BLEED;
+    const bw = bbox.width + BLEED * 2, bh = bbox.height + BLEED * 2;
+    const W = Math.round(bw * S), H = Math.round(bh * S);
+    const src = await loadImage(lastCrop);
+    const cx = bbox.x + bbox.width / 2 + (placed ? placed.tx : 0);
+    const cy = bbox.y + bbox.height / 2 + (placed ? placed.ty : 0);
+    const sc = placed ? placed.scale : 1;
+    const pw = bbox.width * sc * S, ph = bbox.height * sc * S;
+    const px = (cx - bbox.width * sc / 2 - bx) * S;
+    const py = (cy - bbox.height * sc / 2 - by) * S;
+
+    // 1) compozit: gaura magenta #FF00FF, poza deasupra
+    const comp = document.createElement('canvas'); comp.width = W; comp.height = H;
+    const cctx = comp.getContext('2d');
+    cctx.fillStyle = '#FF00FF'; cctx.fillRect(0, 0, W, H);
+    cctx.drawImage(src, px, py, pw, ph);
+    // 2) mask: alb = gaura de completat, negru = poza existenta
+    const mask = document.createElement('canvas'); mask.width = W; mask.height = H;
+    const mctx = mask.getContext('2d');
+    mctx.fillStyle = '#fff'; mctx.fillRect(0, 0, W, H);
+    mctx.fillStyle = '#000'; mctx.fillRect(px, py, pw, ph);
+
+    const up = async (blob, fname) => {
+      const form = new FormData();
+      form.append('image', blob, fname);
+      const r = await fetch('/api/upload', { method: 'POST', body: form });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || 'Upload esuat: ' + r.status);
+      return j;
+    };
+    const compBlob = await new Promise((res) => comp.toBlob(res, 'image/png'));
+    const maskBlob = await new Promise((res) => mask.toBlob(res, 'image/png'));
+    const fotoBlob = await (await fetch(lastCrop)).blob();
+    const tag = 'crop_' + (ORDER_ID || 'comanda');
+    // cheia de cache rmbg: comanda + hash-ul pozei + geometria;
+    // orice pixel miscat (drag/scale) sau orice schimbare de poza schimba cheia => se reface
+    const hashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(lastCrop));
+    const hash = [...new Uint8Array(hashBuf)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
+    const rkey = (ORDER_ID || 'x') + ':' + hash + ':' + W + 'x' + H + ':' +
+      Math.round(px) + ',' + Math.round(py) + ',' + Math.round(pw) + ',' + Math.round(ph);
+    const jc = await up(compBlob, tag + '_tinta.png');
+    const jm = await up(maskBlob, tag + '_mask.png');
+    const jf = await up(fotoBlob, tag + '_foto.jpg');
+
+    const q = new URLSearchParams({
+      image: jc.name, sub: jc.subfolder || '',
+      mask: jm.name, msub: jm.subfolder || '',
+      foto: jf.name, fsub: jf.subfolder || '',
+      tw: String(W), th: String(H),
+      px: String(Math.round(px)), py: String(Math.round(py)),
+      pw: String(Math.round(pw)), ph: String(Math.round(ph)),
+      back: location.pathname,
+      id: ORDER_ID || '',
+      rkey,
+    });
+    location.href = '/?' + q.toString();
+  } catch (e) {
+    hint.textContent = e.message;
+  }
+}
+
+function loadImage(src) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => res(img);
+    img.onerror = () => rej(new Error('Nu s-a incarcat imaginea'));
+    img.src = src;
+  });
+}
+
+// comanda vine prin URL: /788738 etc.; sursele SVG+poza sunt hardcodate deocamdata
+const ORDER_ID = (location.pathname.match(/^\/(\d+)/) || [])[1] || '';
+if (ORDER_ID) $('title').textContent = '💡 Comanda #' + ORDER_ID + ' — crop poză în SVG';
+
+// daca venim inapoi din flux cu ?final=<nume>, il aplicam peste tintea albastra
+const qs0 = new URLSearchParams(location.search);
+(async () => {
+  let finalUrl = null;
+  const asDataUrl = async (blob) => new Promise((res) => {
+    const fr = new FileReader();
+    fr.onload = () => res(fr.result);
+    fr.readAsDataURL(blob);
+  });
+  const fin = qs0.get('final');
+  if (fin) {
+    try {
+      const r = await fetch('/api/image?filename=' + encodeURIComponent(fin) +
+        '&subfolder=' + encodeURIComponent(qs0.get('fsub') || '') + '&type=input');
+      if (r.ok) finalUrl = await asDataUrl(await r.blob());
+    } catch (e) { /* fara final, incarcam crop-ul normal */ }
+  }
+  if (!finalUrl) {
+    // fara parametru in URL: cautam finalul salvat pe server, pe comanda sau ultimul
+    for (const key of [ORDER_ID, 'last']) {
+      if (!key) continue;
+      try {
+        const r2 = await fetch('/api/final/' + key);
+        if (r2.ok) { finalUrl = await asDataUrl(await r2.blob()); break; }
+      } catch (e) { /* urmatoarea sursa */ }
+    }
+  }
+  loadSources(DEF_SVG, DEF_FOTO, finalUrl);
+})().catch((e) => {
+  stage.textContent = 'Eroare: ' + e.message;
+  hint.textContent = 'Eroare la încărcare';
+});
+</script>
+</body>
+</html>

@@ -131,8 +131,14 @@ app.post('/api/upload', upload.single('image'), async (req, res) => {
 
 app.post('/api/rmbg', async (req, res) => {
   try {
-    const { image } = req.body || {};
+    const { image, cacheKey } = req.body || {};
     if (!image) return res.status(400).json({ error: 'Lipseste imaginea.' });
+
+    // cache per cheie (comanda + hash poza + geometrie): nu refacem extragerea degeaba
+    const cache = readRmbgCache();
+    if (cacheKey && cache[cacheKey]) {
+      return res.json({ images: cache[cacheKey], cached: true });
+    }
 
     const tag = 'rmbg_' + Date.now();
     const rmbgWf = loadWorkflow('workflow_rmbg.json');
@@ -146,6 +152,11 @@ app.post('/api/rmbg', async (req, res) => {
     const fg = await findOutput(rmbgOut, tag + '/fg');
     if (!bg || !fg) throw new Error('RMBG: nu s-au gasit outputurile (bg/fg).');
 
+    if (cacheKey) {
+      const c = readRmbgCache();
+      c[cacheKey] = { background: bg, foreground: fg };
+      writeRmbgCache(c);
+    }
     res.json({ images: { background: bg, foreground: fg } });
   } catch (e) {
     res.status(500).json({ error: e.message, details: e.details });
@@ -172,6 +183,7 @@ app.post('/api/generate', async (req, res) => {
     const {
       image,
       background,
+      mask,
       prompt = 'extend image',
       left = 0,
       top = 0,
@@ -193,6 +205,11 @@ app.post('/api/generate', async (req, res) => {
 
     const outWf = loadWorkflow('workflow_outpaint.json');
     outWf['17'].inputs.image = bgInputName;
+    // mask personalizat (ex. gaura de completat de pe pagina crop): alb = de pictat
+    if (mask) {
+      outWf['50'] = { class_type: 'LoadImage', inputs: { image: String(mask) } };
+      outWf['38'].inputs.mask = ['50', 1];
+    }
     outWf['23'].inputs.text = String(prompt);
     outWf['44'].inputs.left = Number(left) || 0;
     outWf['44'].inputs.top = Number(top) || 0;
@@ -241,6 +258,14 @@ app.post('/api/edit', async (req, res) => {
 
 function readHistoryIndex() {
   try { return JSON.parse(fs.readFileSync(HISTORY_INDEX, 'utf8')); } catch { return []; }
+}
+
+const RMBG_CACHE = path.join(__dirname, 'rmbg-cache.json');
+function readRmbgCache() {
+  try { return JSON.parse(fs.readFileSync(RMBG_CACHE, 'utf8')); } catch { return {}; }
+}
+function writeRmbgCache(obj) {
+  fs.writeFileSync(RMBG_CACHE, JSON.stringify(obj, null, 2));
 }
 
 function writeHistoryIndex(list) {
@@ -293,6 +318,55 @@ app.get('/api/image', async (req, res) => {
     const r = await fetch(url);
     if (!r.ok) return res.status(r.status).send('imagine indisponibila');
     res.setHeader('Content-Type', r.headers.get('content-type') || 'image/png');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(Buffer.from(await r.arrayBuffer()));
+  } catch (e) {
+    res.status(500).send(e.message);
+  }
+});
+
+app.get('/crop', (req, res) => res.sendFile(path.join(__dirname, 'public', 'crop.html')));
+
+// Finalul aplicat pe comanda, salvat pe disc per ID: /api/final/<id>
+const FINAL_DIR = path.join(__dirname, 'finals');
+fs.mkdirSync(FINAL_DIR, { recursive: true });
+app.post('/api/final', upload.single('image'), (req, res) => {
+  try {
+    const id = String(req.body.id || '').replace(/[^\w.-]/g, '').slice(0, 40);
+    if (!req.file || !id) return res.status(400).json({ error: 'id/fisier lipsa' });
+    fs.writeFileSync(path.join(FINAL_DIR, id + '.png'), req.file.buffer);
+    // copia "last": pagina crop il gaseste si cand vine fara parametri in URL
+    fs.writeFileSync(path.join(FINAL_DIR, 'last.png'), req.file.buffer);
+    res.json({ ok: true, id });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+app.get('/api/final/:id', (req, res) => {
+  const id = String(req.params.id).replace(/[^\w.-]/g, '');
+  const f = path.join(FINAL_DIR, id + '.png');
+  if (!id || !fs.existsSync(f)) return res.status(404).send('inexistent');
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(f);
+});
+// Comenzi prin ID: /788738 etc. (deocamdata sursele sunt hardcodate in crop.html)
+app.use((req, res, next) => {
+  if (/^\/\d+$/.test(req.path)) return res.sendFile(path.join(__dirname, 'public', 'crop.html'));
+  next();
+});
+
+// Proxy pentru fisiere de pe darurialese.com (SVG gravuri + poze client),
+// pentru ca browserul nu are CORS/hotlink liber; serverul trimmed fetch-ui fara Referer.
+const PROXY_HOSTS = ['darurialese.com', 'www.darurialese.com', 'localhost', '127.0.0.1'];
+app.get('/api/proxy', async (req, res) => {
+  try {
+    const u = new URL(String(req.query.url || ''));
+    if (!['http:', 'https:'].includes(u.protocol) || !PROXY_HOSTS.includes(u.hostname)) {
+      return res.status(403).send('host nepermis');
+    }
+    const r = await fetch(u.href, { signal: AbortSignal.timeout(30000) });
+    if (!r.ok) return res.status(r.status).send('upstream ' + r.status);
+    res.setHeader('Content-Type', r.headers.get('content-type') || 'application/octet-stream');
     res.setHeader('Cache-Control', 'no-store');
     res.send(Buffer.from(await r.arrayBuffer()));
   } catch (e) {

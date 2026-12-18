@@ -213,6 +213,9 @@
   }
   .hist-dl:hover { border-color: var(--accent); }
   .hist-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 30px 10px; }
+  .modeRow { display: flex; gap: 14px; align-items: center; font-size: 12px; color: var(--muted); margin: 8px 0 6px; flex-wrap: wrap; }
+  .modeRow label { display: flex; gap: 5px; align-items: center; cursor: pointer; color: var(--text); }
+  .modeRow input { accent-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -278,6 +281,12 @@
       </div>
     </fieldset>
 
+    <div class="modeRow" id="modeRow" hidden>
+      <span>Mod flux:</span>
+      <label><input type="radio" name="fluxMode" value="extend" checked> Doar extend (outpaint)</label>
+      <label><input type="radio" name="fluxMode" value="redraw"> Redesenare + completare fundal</label>
+    </div>
+
     <button class="primary" id="generate" disabled>Generează</button>
     <div class="progress" id="progress"><div class="bar"><div class="fill"></div></div></div>
     <div class="msg" id="msg"></div>
@@ -295,6 +304,7 @@
     <button class="primary" id="editGo" disabled style="padding:10px;font-size:14px;">Generează următoarea imagine</button>
     <div class="result-actions" id="resultActions" style="display:none;">
       <a id="downloadLink" download="outpaint_final.png" href="#">Descarcă</a>
+      <button type="button" id="applySvg" hidden>✔ OK — aplică în SVG</button>
       <button type="button" id="newGen">Generare nouă</button>
     </div>
   </div>
@@ -486,17 +496,20 @@ function imgUrl(img) {
 }
 
 let rmbgImages = null;
+let rmbgName = null; // pentru care imagine s-a facut extragerea curenta
 
 async function runRmbg(imageName) {
   setMsg('Flux 1: se decupează subiectul (RMBG)...', '');
   $('progress').classList.add('show');
   const r = await fetch('/api/rmbg', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ image: imageName }),
+    body: JSON.stringify({ image: imageName, cacheKey: window.RMBG_KEY || undefined }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || 'RMBG eșuat');
   rmbgImages = j.images;
+  rmbgName = imageName;
+  window.lastRmbgCached = !!j.cached;
   $('imgFg').src = imgUrl(j.images.foreground);
   $('imgFg').style.display = 'block';
   $('thumbFg').querySelector('.empty-t').style.display = 'none';
@@ -529,7 +542,7 @@ async function runStage1() {
   $('generate').disabled = true;
   try {
     await runRmbg(uploadedName);
-    setMsg('Flux 1 terminat — setează extinderea și apasă Generează.', 'ok');
+    setMsg('Flux 1 terminat' + (window.lastRmbgCached ? ' (subiect/fundal din cache, nu s-au recalculat)' : '') + ' — setează extinderea și apasă Generează.', 'ok');
   } catch (e) {
     setMsg(e.message, 'err');
   } finally {
@@ -559,7 +572,133 @@ async function runStage2() {
   }
 }
 
-$('generate').addEventListener('click', runStage2);
+$('generate').addEventListener('click', async () => {
+  const mode = (document.querySelector('input[name="fluxMode"]:checked') || {}).value || 'extend';
+  if (mode === 'redraw') { runComplete(); return; }
+  // "doar extend": baza = poza decupata, paddingurile = distanta pana la tintea albastra
+  if (window.CROP && window.CROP.foto.name) {
+    setPad('left', window.CROP.px);
+    setPad('top', window.CROP.py);
+    setPad('right', Math.max(0, window.CROP.tw - window.CROP.px - window.CROP.pw));
+    setPad('bottom', Math.max(0, window.CROP.th - window.CROP.py - window.CROP.ph));
+    uploadedName = (window.CROP.foto.sub ? window.CROP.foto.sub + '/' : '') + window.CROP.foto.name;
+    if (rmbgName !== uploadedName || !rmbgImages) await runRmbg(uploadedName);
+  }
+  runStage2();
+});
+
+// Redesenare + completare fundal: flux-fill inpaint pe gaura magenta, cu mask separat
+const COMPLETE_DEFAULT = 'Replace the solid magenta area with a natural, seamless continuation of the background around the subject. The subject in the center stays exactly unchanged. Photorealistic, natural soft light.';
+async function runComplete() {
+  if (!window.CROP || !window.CROP.mask.name) { setMsg('Lipseste mask-ul de completare (vine de pe pagina crop).', 'err'); return; }
+  $('generate').disabled = true;
+  $('progress').classList.add('show');
+  try {
+    const prompt = ($('editPrompt').value || '').trim() || COMPLETE_DEFAULT;
+    setMsg('Se completează fundalul în jurul pozei (flux-fill + mask)...', '');
+    const body = {
+      image: (window.CROP.comp.sub ? window.CROP.comp.sub + '/' : '') + window.CROP.comp.name,
+      mask: (window.CROP.mask.sub ? window.CROP.mask.sub + '/' : '') + window.CROP.mask.name,
+      prompt,
+      left: 0, top: 0, right: 0, bottom: 0,
+      feathering: 24,
+      steps: +$('steps').value, guidance: +$('guidance').value, seed: null,
+    };
+    const r = await fetch('/api/generate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Completarea a eșuat');
+    const blob = await (await fetch(imgUrl(j.images.extended))).blob();
+    showResult(blob, 'completare #' + (++gCounter), 'outpaint');
+    setMsg('Gata! Fundalul completat în jurul pozei a fost adăugat în galerie.', 'ok');
+  } catch (e) {
+    setMsg(e.message, 'err');
+  } finally {
+    $('generate').disabled = false;
+    $('progress').classList.remove('show');
+  }
+}
+
+// "OK": trimite rezultatul selectat din galerie înapoi în pagina SVG a comenzii
+$('applySvg').addEventListener('click', async () => {
+  const sel = gallery.find((g) => g.id === selectedId);
+  if (!sel) { setMsg('Selectează întâi rezultatul din galerie.', 'err'); return; }
+  $('applySvg').disabled = true;
+  try {
+    setMsg('Se trimite rezultatul înapoi în SVG...', '');
+    const form = new FormData();
+    form.append('image', sel.blob, 'final_' + (window.CROP.id || 'comanda') + '.png');
+    const up = await fetch('/api/upload', { method: 'POST', body: form });
+    const uj = await up.json();
+    if (!up.ok) throw new Error(uj.error || 'Upload eșuat');
+    // salvare si pe server per comanda (+ copia "last"), ca pagina crop sa-l gaseasca mereu
+    const fd2 = new FormData();
+    fd2.append('image', sel.blob, 'final.png');
+    fd2.append('id', window.CROP.id || 'ultimul');
+    fetch('/api/final', { method: 'POST', body: fd2 }).catch(() => {});
+    const q = new URLSearchParams({ final: uj.name, fsub: uj.subfolder || '' });
+    location.href = (window.CROP.back || '/') + '?' + q.toString();
+  } catch (e) {
+    setMsg(e.message, 'err');
+    $('applySvg').disabled = false;
+  }
+});
+
+// Imagine venita de la pagina crop (ex. /788738): ?image=<nume>&sub=<subfolder>
+(function loadFromCropPage() {
+  const qs = new URLSearchParams(location.search);
+  const name = qs.get('image');
+  const sub = qs.get('sub') || '';
+  // aterizare doar cu ?final= (redirect vechi): intoarce-l pe pagina comenzii
+  if (!name) {
+    const fin = qs.get('final');
+    if (fin) {
+      const base = qs.get('back') || (qs.get('id') ? '/' + qs.get('id') : '/crop');
+      const q2 = new URLSearchParams({ final: fin, fsub: qs.get('fsub') || '' });
+      location.replace(base + (base.includes('?') ? '&' : '?') + q2.toString());
+    }
+    return;
+  }
+  if (!name) return;
+  window.CROP = {
+    comp: { name, sub },
+    mask: { name: qs.get('mask') || '', sub: qs.get('msub') || '' },
+    foto: { name: qs.get('foto') || '', sub: qs.get('fsub') || '' },
+    tw: +qs.get('tw') || 0, th: +qs.get('th') || 0,
+    px: +qs.get('px') || 0, py: +qs.get('py') || 0,
+    pw: +qs.get('pw') || 0, ph: +qs.get('ph') || 0,
+    back: qs.get('back') || '/',
+    id: qs.get('id') || '',
+  };
+  $('modeRow').hidden = false;
+  $('applySvg').hidden = false;
+  window.RMBG_KEY = qs.get('rkey') || '';
+  const tw = qs.get('tw'), th = qs.get('th'), pw = qs.get('pw'), ph = qs.get('ph');
+  if (tw && th) setMsg(`De la pagina crop: țintă (conturul albastru) ${tw}×${th} px` + (pw ? `, poza ${pw}×${ph} px plasată în el` : '') + `. Alege modul de flux și apasă Generează.`, 'ok');
+  (async () => {
+    try {
+      setMsg('Se incarca imaginea de la pagina crop...', '');
+      const r = await fetch('/api/image?filename=' + encodeURIComponent(name) + '&subfolder=' + encodeURIComponent(sub) + '&type=input');
+      if (!r.ok) throw new Error('Imaginea de la crop nu mai e disponibila: ' + r.status);
+      const blob = await r.blob();
+      const file = new File([blob], name.split('/').pop(), { type: blob.type || 'image/png' });
+      preview.src = URL.createObjectURL(file);
+      preview.style.display = 'block';
+      $('dropHint').style.display = 'none';
+      setupCrop(file);
+      // etapa 1 pe poza decupata (nu pe compozit): miniaturile se incarca din cache,
+      // iar "Generează" sare direct la rezultat fara sa refaca pasul 1
+      uploadedName = window.CROP.foto.name
+        ? (window.CROP.foto.sub ? window.CROP.foto.sub + '/' : '') + window.CROP.foto.name
+        : (sub ? sub + '/' : '') + name;
+      await runStage1();
+    } catch (e) {
+      setMsg(e.message, 'err');
+    }
+  })();
+})();
 
 let gallery = [];        // [{ id, url, blob, seed, label }]
 let selectedId = null;
